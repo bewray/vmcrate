@@ -73,7 +73,8 @@ vmcrate compose down    # stop and remove everything, clean the ssh config
 | `sync <name>` | rebuild the sanitized mount copies |
 | `secret <name> set\|setf\|list\|rm\|push\|wipe` | secrets: host storage + delivery into the guest |
 | `provision <name> --script … [--force] [--only]` | idempotent bootstrap (sha256 markers) |
-| `os list\|show` | the guest OS catalog and per-OS default images |
+| `os list` | the guest OS catalog and per-OS default images |
+| `init` | verify the backend binary and generate the sandbox SSH key |
 | `compose [-f file] config\|pull\|up\|stop\|restart\|down\|exec\|logs\|net` | project orchestration |
 | `build [-f Sandboxfile.yaml] [--tag] [--env-file]` | build a reusable VM image |
 | `net pair\|unpair <a> <b>` | guest→guest ssh trust |
@@ -187,7 +188,9 @@ Every key is addressable as `VMCRATE_<KEY>` (e.g. `VMCRATE_TART_BIN`,
 
 ```toml
 locale = "en"                   # interface language: en | ru (default from $LANG)
-backend = "tart"                # the hypervisor; avf/qemu/vetu are reserved (fail-closed)
+backend = "tart"                # the hypervisor: "tart" (macOS) or "vetu" (Linux);
+                                # avf/qemu stay reserved (fail-closed)
+vetu_bin = "vetu"               # only meaningful with BACKEND=vetu
 tart_bin = "tart"
 vm_name_prefix = "sandbox-"
 default_os = "macos"           # macos | linux

@@ -8,8 +8,9 @@
 
 Возможности:
 
-* Песочницы на Virtualization.framework: гость изолирован от хоста, агент
-  видит только то, что явно примонтировано.
+* Песочницы на Virtualization.framework (macOS) и — через vetu-бекенд — на
+  Cloud Hypervisor (Linux): гость изолирован от хоста, агент видит только
+  то, что явно примонтировано.
 * Fail-closed безопасность: белый список корней, запрет системных зон,
   скан секретов, sanitized-копии; каждое решение попадает в audit-лог.
 * Секреты без утечек: хранение `0600` на хосте, доставка по scp, значения
@@ -73,7 +74,8 @@ vmcrate compose down    # остановить и удалить всё, поч�
 | `sync <имя>` | перестроить sanitized-копии маунтов |
 | `secret <имя> set\|setf\|list\|rm\|push\|wipe` | секреты: хост-хранилище + доставка в гостя |
 | `provision <имя> --script … [--force] [--only]` | идемпотентная доустановка (маркеры с sha256) |
-| `os list\|show` | каталог гостевых ОС и per-OS дефолтные образы |
+| `os list` | каталог гостевых ОС и per-OS дефолтные образы |
+| `init` | проверка бекенда и генерация SSH-ключа песочниц |
 | `compose [-f файл] config\|pull\|up\|stop\|restart\|down\|exec\|logs\|net` | оркестрация проекта |
 | `build [-f Sandboxfile.yaml] [--tag] [--env-file]` | собрать переиспользуемый образ VM |
 | `net pair\|unpair <a> <b>` | ssh-доверие guest→guest |
@@ -187,7 +189,9 @@ vm:
 
 ```toml
 locale = "ru"                   # язык интерфейса: en | ru (по умолчанию — из $LANG)
-backend = "tart"                # гипервизор; avf/qemu/vetu зарезервированы (fail-closed)
+backend = "tart"                # гипервизор: "tart" (macOS) или "vetu" (Linux);
+                                # avf/qemu остаются зарезервированными (fail-closed)
+vetu_bin = "vetu"               # значим только с BACKEND=vetu
 tart_bin = "tart"
 vm_name_prefix = "sandbox-"
 default_os = "macos"           # macos | linux
