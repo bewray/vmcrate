@@ -25,16 +25,20 @@ fn system_zones_refuse_every_bypass() {
     let env = setup("sec-zones");
     env.run(&["create", env.vm.as_str()], &[]);
     let home = env.tmp.join("home");
-    for path in [
-        "/etc",
-        "/usr",
-        "/",
-        "/private",
-        "/System",
-        home.to_str().unwrap(),
-    ] {
+    // the zone list comes from the platform seam: the same paths the policy
+    // denies on THIS host (macOS zones do not exist on Linux runners and
+    // vice versa, so hardcoding them here would test the wrong platform)
+    let zones = vmcrate::platform::system_zones(vmcrate::platform::detect_host());
+    let mut paths: Vec<String> = zones
+        .exact
+        .iter()
+        .chain(zones.prefixes.iter())
+        .map(|s| s.to_string())
+        .collect();
+    paths.push(home.to_str().unwrap().to_string());
+    for path in paths {
         for force in [false, true] {
-            let mut args = vec!["mount", env.vm.as_str(), "add", path];
+            let mut args = vec!["mount", env.vm.as_str(), "add", path.as_str()];
             if force {
                 args.push("--force");
             }

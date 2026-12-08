@@ -174,15 +174,17 @@ fn secrets_policy_warn_env() {
 fn system_zones_always_denied() {
     let env = setup("zones");
     env.run(&["create", env.vm.as_str()], &[]);
-    // /tmp canonicalizes to /private/tmp on macOS — the /private system zone
-    let add = env.run(&["mount", env.vm.as_str(), "add", "/tmp"], &[]);
-    assert_fail(&add, "mount add /tmp");
+    // /etc is a system zone on every supported host (macOS prefixes it, and
+    // the Linux zone list does the same); /tmp would be macOS-only — it
+    // canonicalizes to /private/tmp there but is a legal path on Linux
+    let add = env.run(&["mount", env.vm.as_str(), "add", "/etc"], &[]);
+    assert_fail(&add, "mount add /etc");
     let err = String::from_utf8_lossy(&add.stderr);
     assert!(err.contains("system zone"), "{err}");
     assert!(err.contains("forbidden by the security policy"), "{err}");
     // even --force does not help
-    let add_force = env.run(&["mount", env.vm.as_str(), "add", "/tmp", "--force"], &[]);
-    assert_fail(&add_force, "mount add /tmp --force");
+    let add_force = env.run(&["mount", env.vm.as_str(), "add", "/etc", "--force"], &[]);
+    assert_fail(&add_force, "mount add /etc --force");
     let home = env.tmp.join("home");
     let add_home = env.run(
         &["mount", env.vm.as_str(), "add", home.to_str().unwrap()],

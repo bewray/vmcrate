@@ -191,7 +191,7 @@ pub fn setup(tag: &str) -> Env {
     let ssh = fakebin.join("ssh");
     fs::write(
         &ssh,
-        "#!/bin/bash\nprintf 'ssh %s\\n' \"$*\" >> \"${VMCRATE_FAKE_DIR:?}/ssh.log\"\ncase \"$*\" in\n  *\"cat /etc/hosts\"*) [ -f \"${VMCRATE_FAKE_DIR:?}/hosts\" ] && cat \"${VMCRATE_FAKE_DIR:?}/hosts\"; exit \"${FAKE_SSH_EXIT:-1}\" ;;\nesac\nexit \"${FAKE_SSH_EXIT:-1}\"\n",
+        "#!/bin/bash\nprintf 'ssh %s\\n' \"$*\" >> \"${VMCRATE_FAKE_DIR:?}/ssh.log\"\ncat >/dev/null 2>/dev/null || true\ncase \"$*\" in\n  *\"cat /etc/hosts\"*) [ -f \"${VMCRATE_FAKE_DIR:?}/hosts\" ] && cat \"${VMCRATE_FAKE_DIR:?}/hosts\"; exit \"${FAKE_SSH_EXIT:-1}\" ;;\nesac\nexit \"${FAKE_SSH_EXIT:-1}\"\n",
     )
     .unwrap();
     fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
