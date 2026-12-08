@@ -5,7 +5,7 @@ use crate::ui;
 use anyhow::Result;
 
 pub fn run(ctx: &Ctx, raw_name: &str) -> Result<i32> {
-    let name = ctx.norm_name(raw_name);
+    let name = ctx.normalize_name(raw_name)?;
     ctx.state.require_vm(&name)?;
     let mounts: Vec<_> = ctx
         .state
@@ -14,7 +14,7 @@ pub fn run(ctx: &Ctx, raw_name: &str) -> Result<i32> {
         .filter(|m| !m.host.is_empty() && m.has_flag("sanitize"))
         .collect();
     if mounts.is_empty() {
-        ui::info("no sanitized mounts (add one: tartctl mount <name> add <path> --sanitize)");
+        ui::info("no sanitized mounts (add one: vmcrate mount <name> add <path> --sanitize)");
         return Ok(0);
     }
     for m in &mounts {

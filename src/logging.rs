@@ -1,0 +1,230 @@
+//! Operator-plane logging: `tracing` events go to stderr (level chosen by the
+//! `-v`/`-q` flags or `RUST_LOG`) and to a daily-rotated file under the state
+//! dir, plus a plain-text audit trail for security-relevant decisions.
+//!
+//! User-facing output stays in `ui` (the `[vmcrate] …` lines); this module is
+//! diagnostics only. By default stderr shows warnings and errors, so scripted
+//! use and pipes behave exactly as before; `-v` raises to debug, `-vv` to
+//! trace, `-q` limits stderr to errors. Every written line passes through the
+//! secret redaction filter (`secrets::redact`) before it leaves the process.
+
+use anyhow::{Result, anyhow};
+use jiff::ToSpan;
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use tracing_subscriber::Layer;
+use tracing_subscriber::fmt::format::{Format, Writer};
+use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+
+/// How many daily log files to keep under `<state_dir>/logs/`.
+const LOG_RETENTION_DAYS: i64 = 14;
+
+/// Where audit lines go; unset until `init` succeeds, `audit` then no-ops.
+static AUDIT_PATH: OnceLock<PathBuf> = OnceLock::new();
+
+/// The default event format, but every formatted line passes through the
+/// secret redaction filter before reaching the writer.
+#[derive(Default)]
+struct RedactingFormat {
+    inner: Format,
+}
+
+impl<S, N> FormatEvent<S, N> for RedactingFormat
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    N: for<'a> FormatFields<'a> + 'static,
+{
+    fn format_event(
+        &self,
+        ctx: &FmtContext<'_, S, N>,
+        mut writer: Writer<'_>,
+        event: &tracing::Event<'_>,
+    ) -> std::fmt::Result {
+        let mut buf = String::new();
+        self.inner.format_event(ctx, Writer::new(&mut buf), event)?;
+        writer.write_str(&crate::secrets::redact(&buf))
+    }
+}
+
+/// Initialise the subscriber and the audit trail.
+///
+/// stderr level: `-q` → error, default → warn, `-v` → debug, `-vv` → trace;
+/// `RUST_LOG` overrides the flags. The file layer always keeps the full debug
+/// stream in `<state_dir>/logs/vmcrate.YYYY-MM-DD.log` (14-day retention).
+/// A failure here only degrades logging — callers warn and continue.
+pub fn init(verbose: u8, quiet: bool, state_dir: &Path) -> Result<()> {
+    let log_dir = state_dir.join("logs");
+    fs::create_dir_all(&log_dir)?;
+    prune_logs(&log_dir, LOG_RETENTION_DAYS)?;
+
+    // The audit trail matters more than the debug stream: enable it first.
+    let _ = AUDIT_PATH.set(log_dir.join("audit.log"));
+
+    let stderr_filter = match std::env::var("RUST_LOG") {
+        Ok(v) if !v.trim().is_empty() => tracing_subscriber::EnvFilter::new(v),
+        _ => {
+            let level = if quiet {
+                "error"
+            } else {
+                match verbose {
+                    0 => "warn",
+                    1 => "debug",
+                    _ => "trace",
+                }
+            };
+            tracing_subscriber::EnvFilter::new(format!("vmcrate={level}"))
+        }
+    };
+    let stderr_layer = tracing_subscriber::fmt::layer()
+        .event_format(RedactingFormat::default())
+        .with_writer(std::io::stderr)
+        .with_filter(stderr_filter);
+
+    let appender = tracing_appender::rolling::RollingFileAppender::builder()
+        .rotation(tracing_appender::rolling::Rotation::DAILY)
+        .filename_prefix("vmcrate")
+        .filename_suffix("log")
+        .build(&log_dir)
+        .map_err(|e| anyhow!("cannot open the rotating log in {}: {e}", log_dir.display()))?;
+    let file_layer = tracing_subscriber::fmt::layer()
+        .event_format(RedactingFormat::default())
+        .with_writer(appender)
+        .with_filter(tracing_subscriber::EnvFilter::new("vmcrate=debug"));
+
+    // A second init (tests) is a no-op, not a panic.
+    let _ = tracing_subscriber::registry()
+        .with(stderr_layer)
+        .with(file_layer)
+        .try_init();
+    Ok(())
+}
+
+/// Append one security-relevant decision to `logs/audit.log`:
+/// `timestamp event subject detail` on a single line, redacted.
+/// No-op until `init` succeeded (unit tests stay silent).
+pub fn audit(event: &str, subject: &str, detail: &str) {
+    let Some(path) = AUDIT_PATH.get() else {
+        return;
+    };
+    let _ = append_audit_line(path, event, subject, detail);
+}
+
+/// The pure worker behind `audit` — testable against a temp file.
+pub fn append_audit_line(path: &Path, event: &str, subject: &str, detail: &str) -> Result<()> {
+    let ts = jiff::Zoned::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%z")
+        .to_string();
+    let line = format!("{ts} {event} {} {}\n", one_line(subject), one_line(detail));
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)?;
+    f.write_all(line.as_bytes())?;
+    Ok(())
+}
+
+/// Redacted, collapsed to a single line — audit lines must be greppable.
+fn one_line(s: &str) -> String {
+    crate::secrets::redact(s)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Delete rotated `vmcrate.YYYY-MM-DD.log` files older than `keep_days`.
+/// Returns how many files were removed.
+pub fn prune_logs(log_dir: &Path, keep_days: i64) -> Result<usize> {
+    let cutoff = jiff::Zoned::now().date() - keep_days.days();
+    let mut removed = 0;
+    for entry in fs::read_dir(log_dir)? {
+        let entry = entry?;
+        let Some(date) = parse_log_date(&entry.file_name().to_string_lossy()) else {
+            continue;
+        };
+        if date < cutoff {
+            fs::remove_file(entry.path())?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+/// `vmcrate.YYYY-MM-DD.log` → the civil date; anything else → None.
+fn parse_log_date(name: &str) -> Option<jiff::civil::Date> {
+    let rest = name.strip_prefix("vmcrate.")?.strip_suffix(".log")?;
+    rest.parse::<jiff::civil::Date>().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::TempDir;
+
+    fn tmp_dir(tag: &str) -> TempDir {
+        // Never std::env::temp_dir(): on macOS it canonicalizes into a system
+        // zone; test dirs live under ~/Dev and vanish on drop.
+        let base = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        TempDir::new(&Path::new(&base).join("Dev"), &format!("vmcrate-log-{tag}"))
+    }
+
+    #[test]
+    fn prune_removes_only_old_daily_files() {
+        use jiff::ToSpan;
+        let dir = tmp_dir("prune");
+        fs::write(dir.join("vmcrate.2020-01-01.log"), "old").unwrap();
+        fs::write(dir.join("vmcrate.2099-01-01.log"), "future").unwrap();
+        fs::write(dir.join("sandbox-dev.log"), "vm log").unwrap();
+        fs::write(dir.join("audit.log"), "audit").unwrap();
+        // boundary files: exactly at the retention edge and just inside it
+        let today = jiff::Zoned::now().date();
+        let boundary = format!("vmcrate.{}.log", today - 14.days());
+        let near_future = format!("vmcrate.{}.log", today + 10.days());
+        fs::write(dir.join(&boundary), "boundary").unwrap();
+        fs::write(dir.join(&near_future), "near future").unwrap();
+
+        let removed = prune_logs(dir.path(), 14).unwrap();
+        assert_eq!(removed, 1, "only the stale daily file goes");
+        assert!(!dir.join("vmcrate.2020-01-01.log").exists());
+        assert!(dir.join("vmcrate.2099-01-01.log").exists());
+        assert!(dir.join("sandbox-dev.log").exists());
+        assert!(dir.join("audit.log").exists());
+        // the retention boundary itself and near-future files stay
+        assert!(dir.join(&boundary).exists(), "{boundary}");
+        assert!(dir.join(&near_future).exists(), "{near_future}");
+    }
+
+    #[test]
+    fn audit_line_is_redacted_and_single_line() {
+        crate::secrets::register("s3cr3t-value");
+        let dir = tmp_dir("audit");
+        let path = dir.join("audit.log");
+        append_audit_line(
+            &path,
+            "secret_pushed",
+            "sandbox-x",
+            "value s3cr3t-value\nwith a newline pushed",
+        )
+        .unwrap();
+        let s = fs::read_to_string(&path).unwrap();
+        assert!(s.contains("secret_pushed sandbox-x"), "{s}");
+        assert!(s.contains("***"), "{s}");
+        assert!(!s.contains("s3cr3t-value"), "{s}");
+        assert_eq!(s.lines().count(), 1, "{s}");
+        // the first field is the ISO-looking timestamp
+        assert!(s.split(' ').next().unwrap().contains('T'), "{s}");
+    }
+
+    #[test]
+    fn audit_noops_before_init() {
+        // no init() happened in this test process — must not panic or write
+        let dir = tmp_dir("noop");
+        audit("mount_denied", "/etc", "system zone");
+        assert!(!dir.join("audit.log").exists());
+    }
+}

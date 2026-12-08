@@ -1,291 +1,15 @@
-//! tartctl integration tests against a fake `tart` (a bash shim).
+//! vmcrate integration tests against a fake `tart` (a bash shim).
 //!
-//! Covers the full create → up → list → stop → destroy cycle, the security
+//! Covers the full create → up → all → stop → rm cycle, the security
 //! policies (deny/warn/force), system zones, gui/headless switching, the disk
 //! and rosetta options, ssh-config sync and sanitized mounts. The real tart
 //! never runs — every call goes to the shim via TART_BIN.
+mod common;
+
+use common::{assert_fail, assert_success, out_str, setup};
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
-
-static COUNTER: AtomicU32 = AtomicU32::new(0);
-
-struct Env {
-    tmp: PathBuf,
-    shim: PathBuf,
-    /// A unique VM name per test — parallel tests must not see each other's
-    /// processes in ps (vm_run_mode matches by name).
-    vm: String,
-}
-
-/// The fake tart: logs every call into calls.log and keeps the VM state in files.
-const SHIM: &str = r#"#!/bin/bash
-# Fake tart for the tartctl integration tests.
-FAKE="${TARTCTL_FAKE_DIR:?}"
-LOG="$FAKE/calls.log"
-printf '%s\n' "$*" >> "$LOG"
-cmd="$1"; shift 2>/dev/null
-names="$FAKE/names"
-state_of() { if [ -f "$FAKE/state.$1" ]; then cat "$FAKE/state.$1"; else echo stopped; fi; }
-case "$cmd" in
-  --version|-v) echo "tart 2.42-fake"; exit 0 ;;
-  list)
-    if [ "${1:-}" = "--quiet" ]; then [ -f "$names" ] && cat "$names"; exit 0; fi
-    echo "Source Name Disk Size Accessed State"
-    [ -f "$names" ] || exit 0
-    while IFS= read -r n; do
-      [ -n "$n" ] || continue
-      printf 'local  %s  4  4096MB  60GB  %s\n' "$n" "$(state_of "$n")"
-    done < "$names"
-    exit 0 ;;
-  ip)
-    s=$(state_of "$1"); [ "$s" = "running" ] && echo "192.168.64.2"
-    exit 0 ;;
-  pull) exit 0 ;;
-  clone) echo "$2" >> "$names"; echo stopped > "$FAKE/state.$2"; exit 0 ;;
-  set) exit 0 ;;
-  run)
-    last=""; for a in "$@"; do last="$a"; done
-    n="$last"
-    echo running > "$FAKE/state.$n"
-    flags="gui"
-    for a in "$@"; do [ "$a" = "--no-graphics" ] && flags="--no-graphics"; done
-    nohup "$FAKE/tart run/runner" "$flags" 20 "$n" >/dev/null 2>&1 &
-    exit 0 ;;
-  stop)
-    echo stopped > "$FAKE/state.$1"
-    pkill -f "$FAKE/tart run/runner" 2>/dev/null
-    exit 0 ;;
-  delete)
-    if [ -f "$names" ]; then
-      grep -v "^$1$" "$names" > "$names.tmp" 2>/dev/null
-      mv "$names.tmp" "$names"
-    fi
-    rm -f "$FAKE/state.$1"
-    exit 0 ;;
-  *) echo "fake tart: unknown command: $cmd" >&2; exit 1 ;;
-esac
-"#;
-
-/// The "live tart run process": the cmdline must contain "tart run" and end
-/// with the VM name — vm_run_mode finds the mode via ps, like the bash version.
-const RUNNER: &str =
-    "#!/bin/bash\n# args: <mode-flag> <seconds> <name>; keeps the process alive\nsleep \"$2\"\n";
-
-/// The fake rsync: performs -a/--delete itself (rm -rf + re-copy),
-/// --exclude PATH excludes the exact match and its subtree; files are copied
-/// one by one (dirs via mkdir) so exclusions cannot leak through a wholesale
-/// parent-directory copy.
-const RSYNC: &str = r#"#!/bin/bash
-[ -n "${RSYNC_FAIL:-}" ] && { echo "rsync: simulated failure" >&2; exit "${RSYNC_FAIL}"; }
-excludes=(); rest=()
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --exclude) excludes+=("${2#/}"); shift 2 ;;
-    -*) shift ;;
-    *) rest+=("$1"); shift ;;
-  esac
-done
-src="${rest[0]}"; dst="${rest[1]}"
-src="${src%/}"
-rm -rf "$dst"; mkdir -p "$dst"
-while IFS= read -r -d '' rel; do
-  rel="${rel#./}"
-  skip=""
-  for e in "${excludes[@]}"; do
-    case "$rel" in "$e"|"$e"/*) skip=1; break ;; esac
-  done
-  [ -n "$skip" ] && continue
-  if [ -d "$src/$rel" ]; then
-    mkdir -p "$dst/$rel"
-  else
-    mkdir -p "$dst/$(dirname "$rel")"
-    cp "$src/$rel" "$dst/$rel"
-  fi
-done < <(cd "$src" && find . -mindepth 1 -print0)
-exit 0
-"#;
-
-fn setup(tag: &str) -> Env {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    // IMPORTANT: never std::env::temp_dir() — on macOS it is /var/folders →
-    // /private/var → a system zone that the mount policy forbids.
-    let base = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let tmp = PathBuf::from(base)
-        .join("Dev")
-        .join(format!(".tartctl-test-{}-{tag}-{n}", std::process::id()));
-    fs::create_dir_all(tmp.join("home")).unwrap();
-    fs::create_dir_all(tmp.join("state")).unwrap();
-    let fake = tmp.join("fake");
-    fs::create_dir_all(fake.join("tart run")).unwrap();
-    let fakebin = tmp.join("fakebin");
-    fs::create_dir_all(&fakebin).unwrap();
-    // ssh always behaves as "key not installed" — deterministic, no real network;
-    // every invocation is logged so tests can assert the exact ssh arguments
-    let ssh = fakebin.join("ssh");
-    fs::write(
-        &ssh,
-        "#!/bin/bash\nprintf 'ssh %s\\n' \"$*\" >> \"${TARTCTL_FAKE_DIR:?}/ssh.log\"\nexit \"${FAKE_SSH_EXIT:-1}\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
-    // fake expect: consumes the script from stdin, the exit code is configurable
-    let expect = fakebin.join("expect");
-    fs::write(
-        &expect,
-        "#!/bin/bash\ncat >/dev/null\nexit \"${FAKE_EXPECT_EXIT:-0}\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(&expect, fs::Permissions::from_mode(0o755)).unwrap();
-    let rsync = fakebin.join("rsync");
-    fs::write(&rsync, RSYNC).unwrap();
-    fs::set_permissions(&rsync, fs::Permissions::from_mode(0o755)).unwrap();
-    let shim = fake.join("tart");
-    fs::write(&shim, SHIM).unwrap();
-    fs::write(fake.join("tart run/runner"), RUNNER).unwrap();
-    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
-    fs::set_permissions(
-        fake.join("tart run/runner"),
-        fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
-    let vm = format!("sandbox-dev{n}");
-    Env { tmp, shim, vm }
-}
-
-impl Drop for Env {
-    fn drop(&mut self) {
-        self.kill_runners();
-        let _ = fs::remove_dir_all(&self.tmp);
-    }
-}
-
-impl Env {
-    fn state_dir(&self) -> PathBuf {
-        self.tmp.join("state")
-    }
-
-    /// Run tartctl with an environment isolated to this test.
-    fn run(&self, args: &[&str], extra: &[(&str, &str)]) -> Output {
-        self.run_with(args, extra, None)
-    }
-
-    fn run_with(&self, args: &[&str], extra: &[(&str, &str)], stdin: Option<Stdio>) -> Output {
-        self.run_with_stdin(args, extra, stdin, None)
-    }
-
-    /// Variant with text on stdin (the destroy confirmation).
-    fn run_stdin_text(&self, args: &[&str], input: &str) -> Output {
-        self.run_with_stdin(args, &[], None, Some(input.to_string()))
-    }
-
-    fn run_with_stdin(
-        &self,
-        args: &[&str],
-        extra: &[(&str, &str)],
-        stdin: Option<Stdio>,
-        text: Option<String>,
-    ) -> Output {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tartctl"));
-        cmd.args(args)
-            .env("HOME", self.tmp.join("home"))
-            .env("SANDBOX_STATE_DIR", self.state_dir())
-            .env("TART_BIN", &self.shim)
-            .env("TARTCTL_FAKE_DIR", self.tmp.join("fake"))
-            .env("ALLOWED_MOUNT_ROOTS", &self.tmp)
-            .env("IP_WAIT_SECONDS", "10")
-            // fakebin first: it overrides ssh (and nothing else)
-            .env(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    self.tmp.join("fakebin").display(),
-                    std::env::var("PATH").unwrap_or_default()
-                ),
-            );
-        for (k, v) in extra {
-            cmd.env(k, v);
-        }
-        match (text, stdin) {
-            (Some(t), _) => {
-                // feed the text via a temp file — more reliable than piped
-                let f = self.tmp.join("stdin.txt");
-                fs::write(&f, t).unwrap();
-                cmd.stdin(std::fs::File::open(&f).unwrap());
-            }
-            (None, Some(s)) => {
-                cmd.stdin(s);
-            }
-            (None, None) => {
-                cmd.stdin(Stdio::null());
-            }
-        }
-        cmd.output().expect("tartctl invocation")
-    }
-
-    fn calls_log(&self) -> String {
-        fs::read_to_string(self.tmp.join("fake/calls.log")).unwrap_or_default()
-    }
-
-    fn run_lines(&self) -> Vec<String> {
-        self.calls_log()
-            .lines()
-            .filter(|l| l.starts_with("run "))
-            .map(str::to_string)
-            .collect()
-    }
-
-    /// Kill the "running" fake VMs of this test.
-    fn kill_runners(&self) {
-        let _ = Command::new("pkill")
-            .arg("-f")
-            .arg(format!(
-                "{}/tart run/runner",
-                self.tmp.join("fake").display()
-            ))
-            .output();
-    }
-
-    fn project(&self, tag: &str, files: &[(&str, &str)]) -> PathBuf {
-        let p = self.tmp.join(tag);
-        fs::create_dir_all(&p).unwrap();
-        for (name, content) in files {
-            let f = p.join(name);
-            if let Some(parent) = f.parent() {
-                fs::create_dir_all(parent).unwrap();
-            }
-            fs::write(&f, content).unwrap();
-        }
-        p
-    }
-
-    fn mounts_file(&self, vm: &str) -> PathBuf {
-        self.state_dir().join(format!("{vm}.mounts"))
-    }
-}
-
-fn out_str(o: &Output) -> String {
-    format!(
-        "exit={}\n--stdout--\n{}--stderr--\n{}",
-        o.status
-            .code()
-            .map(|c| c.to_string())
-            .unwrap_or_else(|| "signal".into()),
-        String::from_utf8_lossy(&o.stdout),
-        String::from_utf8_lossy(&o.stderr)
-    )
-}
-
-fn assert_success(o: &Output, ctx: &str) {
-    assert!(o.status.success(), "{ctx} must succeed:\n{}", out_str(o));
-}
-
-fn assert_fail(o: &Output, ctx: &str) {
-    assert!(!o.status.success(), "{ctx} must fail:\n{}", out_str(o));
-}
 
 #[test]
 fn full_cycle_create_up_list_stop_destroy() {
@@ -321,10 +45,13 @@ fn full_cycle_create_up_list_stop_destroy() {
         "no clone call"
     );
 
-    let up = env.run(&["up", env.vm.as_str()], &[]);
-    assert_success(&up, "up");
-    let up_out = String::from_utf8_lossy(&up.stdout);
-    assert!(up_out.contains("is running, IP: 192.168.64.2"), "{up_out}");
+    let started = env.run(&["start", env.vm.as_str()], &[]);
+    assert_success(&started, "start");
+    let started_out = String::from_utf8_lossy(&started.stdout);
+    assert!(
+        started_out.contains("is running, IP: 192.168.64.2"),
+        "{started_out}"
+    );
     assert!(
         env.state_dir().join(format!("{}.pid", env.vm)).is_file(),
         "the pid file"
@@ -342,9 +69,9 @@ fn full_cycle_create_up_list_stop_destroy() {
     );
     assert!(run_line.ends_with(&format!(" {}", env.vm)), "{run_line}");
 
-    let list = env.run(&["list"], &[]);
-    assert_success(&list, "list");
-    let list_out = String::from_utf8_lossy(&list.stdout);
+    let all = env.run(&["ps"], &[]);
+    assert_success(&all, "ps");
+    let list_out = String::from_utf8_lossy(&all.stdout);
     assert!(list_out.contains("NAME"), "{list_out}");
     assert!(list_out.contains(&env.vm), "{list_out}");
     assert!(list_out.contains("RUNNING"), "{list_out}");
@@ -358,9 +85,9 @@ fn full_cycle_create_up_list_stop_destroy() {
         "the pid file is gone"
     );
 
-    let destroy = env.run(&["destroy", env.vm.as_str(), "-f"], &[]);
-    assert_success(&destroy, "destroy -f");
-    assert!(String::from_utf8_lossy(&destroy.stdout).contains("deleted"));
+    let rm = env.run(&["rm", env.vm.as_str(), "-f"], &[]);
+    assert_success(&rm, "rm -f");
+    assert!(String::from_utf8_lossy(&rm.stdout).contains("deleted"));
     assert!(
         !env.state_dir().join(format!("{}.conf", env.vm)).exists(),
         "the conf file is gone"
@@ -433,7 +160,7 @@ fn secrets_policy_warn_env() {
 
     let add = env.run(
         &["mount", env.vm.as_str(), "add", proj.to_str().unwrap()],
-        &[("SECRET_POLICY", "warn")],
+        &[("VMCRATE_SECRET_POLICY", "warn")],
     );
     assert_success(&add, "mount add with SECRET_POLICY=warn");
     let err = String::from_utf8_lossy(&add.stderr);
@@ -466,13 +193,13 @@ fn system_zones_always_denied() {
 }
 
 #[test]
-fn up_twice_fails() {
+fn start_twice_fails() {
     let env = setup("up2");
     env.run(&["create", env.vm.as_str()], &[]);
-    let up = env.run(&["up", env.vm.as_str()], &[]);
-    assert_success(&up, "the first up");
-    let again = env.run(&["up", env.vm.as_str()], &[]);
-    assert_fail(&again, "the second up");
+    let started = env.run(&["start", env.vm.as_str()], &[]);
+    assert_success(&started, "the first start");
+    let again = env.run(&["start", env.vm.as_str()], &[]);
+    assert_fail(&again, "the second start");
     assert!(String::from_utf8_lossy(&again.stderr).contains("is already running"));
     env.kill_runners();
 }
@@ -481,14 +208,14 @@ fn up_twice_fails() {
 fn gui_headless_restart_cycle() {
     let env = setup("mode");
     env.run(&["create", env.vm.as_str()], &[]);
-    let up = env.run(&["up", env.vm.as_str()], &[]);
-    assert_success(&up, "up headless");
+    let started = env.run(&["start", env.vm.as_str()], &[]);
+    assert_success(&started, "start headless");
 
-    // headless → gui: a restart without --no-graphics
-    let gui = env.run(&["gui", env.vm.as_str()], &[]);
-    assert_success(&gui, "gui");
+    // headless → gui: `restart --gui` restarts without --no-graphics
+    let gui = env.run(&["restart", env.vm.as_str(), "--gui"], &[]);
+    assert_success(&gui, "restart --gui");
     let gui_out = String::from_utf8_lossy(&gui.stdout);
-    assert!(gui_out.contains("restarting with graphics"), "{gui_out}");
+    assert!(gui_out.contains("restarting"), "{gui_out}");
     let run_lines = env.run_lines();
     assert!(run_lines.len() >= 2, "{run_lines:?}");
     assert!(
@@ -496,9 +223,9 @@ fn gui_headless_restart_cycle() {
         "{run_lines:?}"
     );
 
-    // gui → headless: a restart with --no-graphics
-    let headless = env.run(&["headless", env.vm.as_str()], &[]);
-    assert_success(&headless, "headless");
+    // gui → headless: `restart --headless` restarts with --no-graphics
+    let headless = env.run(&["restart", env.vm.as_str(), "--headless"], &[]);
+    assert_success(&headless, "restart --headless");
     let run_lines = env.run_lines();
     assert!(
         run_lines.last().unwrap().contains("--no-graphics"),
@@ -507,16 +234,16 @@ fn gui_headless_restart_cycle() {
 
     // headless when already headless — a no-op
     let n_runs = env.run_lines().len();
-    let headless2 = env.run(&["headless", env.vm.as_str()], &[]);
+    let headless2 = env.run(&["restart", env.vm.as_str(), "--headless"], &[]);
     assert_success(&headless2, "headless when already headless");
     assert!(String::from_utf8_lossy(&headless2.stdout).contains("is already running headless"));
     assert_eq!(env.run_lines().len(), n_runs, "no restarts expected");
 
     // back to gui, then gui when already gui — a no-op
-    let gui_again = env.run(&["gui", env.vm.as_str()], &[]);
+    let gui_again = env.run(&["restart", env.vm.as_str(), "--gui"], &[]);
     assert_success(&gui_again, "gui after headless");
     let n_runs = env.run_lines().len();
-    let gui2 = env.run(&["gui", env.vm.as_str()], &[]);
+    let gui2 = env.run(&["restart", env.vm.as_str(), "--gui"], &[]);
     assert_success(&gui2, "gui when already gui");
     assert!(String::from_utf8_lossy(&gui2.stdout).contains("is already running with graphics"));
     assert_eq!(env.run_lines().len(), n_runs, "no restarts expected");
@@ -528,16 +255,16 @@ fn destroy_asks_confirmation() {
     let env = setup("confirm");
     env.run(&["create", env.vm.as_str()], &[]);
     // an empty stdin means cancel
-    let deny = env.run(&["destroy", env.vm.as_str()], &[]);
-    assert_success(&deny, "destroy without confirmation");
+    let deny = env.run(&["rm", env.vm.as_str()], &[]);
+    assert_success(&deny, "rm without confirmation");
     assert!(String::from_utf8_lossy(&deny.stdout).contains("cancelled"));
     assert!(
         env.state_dir().join(format!("{}.conf", env.vm)).exists(),
         "the VM must survive"
     );
     // stdin "y" means delete
-    let yes = env.run_stdin_text(&["destroy", env.vm.as_str()], "y\n");
-    assert_success(&yes, "destroy with confirmation");
+    let yes = env.run_stdin_text(&["rm", env.vm.as_str()], "y\n");
+    assert_success(&yes, "rm with confirmation");
     assert!(!env.state_dir().join(format!("{}.conf", env.vm)).exists());
     env.kill_runners();
 }
@@ -545,16 +272,16 @@ fn destroy_asks_confirmation() {
 #[test]
 fn missing_vm_errors() {
     let env = setup("missing");
-    let up = env.run(&["up", env.vm.as_str()], &[]);
-    assert_fail(&up, "up of a missing VM");
-    let up_err = String::from_utf8_lossy(&up.stderr);
+    let started = env.run(&["start", env.vm.as_str()], &[]);
+    assert_fail(&started, "start of a missing VM");
+    let started_err = String::from_utf8_lossy(&started.stderr);
     assert!(
-        up_err.contains(&format!("VM '{}' not found", env.vm)),
-        "{up_err}"
+        started_err.contains(&format!("VM '{}' not found", env.vm)),
+        "{started_err}"
     );
     assert!(
-        up_err.contains(&format!("Create it first: tartctl create {}", env.vm)),
-        "{up_err}"
+        started_err.contains(&format!("Create it first: vmcrate create {}", env.vm)),
+        "{started_err}"
     );
     let ssh = env.run(&["ssh", env.vm.as_str()], &[]);
     assert_fail(&ssh, "ssh of a missing VM");
@@ -569,7 +296,7 @@ fn pull_requires_argument() {
     let env = setup("pull");
     let pull = env.run(&["pull"], &[]);
     assert_fail(&pull, "pull without an argument");
-    assert!(String::from_utf8_lossy(&pull.stderr).contains("usage: tartctl pull"));
+    assert!(String::from_utf8_lossy(&pull.stderr).contains("usage: vmcrate pull"));
     let pull_ok = env.run(&["pull", "ghcr.io/x/y:tag"], &[]);
     assert_success(&pull_ok, "pull with an image");
     assert!(env.calls_log().contains("pull ghcr.io/x/y:tag"));
@@ -614,9 +341,9 @@ fn mount_add_remove_list_flow() {
         "{mounts}"
     );
 
-    let list = env.run(&["mount", env.vm.as_str(), "list"], &[]);
-    assert_success(&list, "mount list");
-    let list_out = String::from_utf8_lossy(&list.stdout);
+    let all = env.run(&["mount", env.vm.as_str(), "list"], &[]);
+    assert_success(&all, "mount all");
+    let list_out = String::from_utf8_lossy(&all.stdout);
     assert!(
         list_out.contains("HOST -> MOUNT NAME [FLAGS]"),
         "{list_out}"
@@ -654,7 +381,10 @@ fn create_disk_option_and_default() {
 
     // the default comes from DEFAULT_DISK_GB (the env config layer)
     let vm2 = format!("{}b", env.vm);
-    let create2 = env.run(&["create", vm2.as_str()], &[("DEFAULT_DISK_GB", "80")]);
+    let create2 = env.run(
+        &["create", vm2.as_str()],
+        &[("VMCRATE_DEFAULT_DISK_GB", "80")],
+    );
     assert_success(&create2, "create with DEFAULT_DISK_GB=80");
     let conf2 = fs::read_to_string(env.state_dir().join(format!("{vm2}.conf"))).unwrap();
     assert!(conf2.contains("DISK_GB=80"), "{conf2}");
@@ -687,8 +417,8 @@ fn create_rosetta_linux_only() {
     assert_success(&create, "create linux --rosetta");
     let conf = fs::read_to_string(env.state_dir().join(format!("{}.conf", env.vm))).unwrap();
     assert!(conf.contains("ROSETTA=yes"), "{conf}");
-    let up = env.run(&["up", env.vm.as_str()], &[]);
-    assert_success(&up, "up linux");
+    let started = env.run(&["start", env.vm.as_str()], &[]);
+    assert_success(&started, "start linux");
     let run_line = env.run_lines().last().unwrap().clone();
     assert!(run_line.contains("--rosetta rosetta"), "{run_line}");
 
@@ -708,32 +438,32 @@ fn create_rosetta_linux_only() {
 fn ssh_config_managed_block() {
     let env = setup("sshconf");
     env.run(&["create", env.vm.as_str()], &[]);
-    let up = env.run(&["up", env.vm.as_str()], &[]);
-    assert_success(&up, "up");
-    let up_out = String::from_utf8_lossy(&up.stdout);
-    assert!(up_out.contains("updated"), "{up_out}");
+    let started = env.run(&["start", env.vm.as_str()], &[]);
+    assert_success(&started, "start");
+    let started_out = String::from_utf8_lossy(&started.stdout);
+    assert!(started_out.contains("updated"), "{started_out}");
 
     let conf_path = env.tmp.join("home/.ssh/config");
     let s = fs::read_to_string(&conf_path).unwrap();
-    assert!(s.contains("# BEGIN tartctl-managed"), "{s}");
+    assert!(s.contains("# BEGIN vmcrate-managed"), "{s}");
     assert!(s.contains(&format!("Host {}", env.vm)), "{s}");
     assert!(s.contains("HostName 192.168.64.2"), "{s}");
     assert!(s.contains("User admin"), "{s}");
     assert!(s.contains("IdentityFile"), "{s}");
-    assert_eq!(s.matches("# BEGIN tartctl-managed").count(), 1, "{s}");
+    assert_eq!(s.matches("# BEGIN vmcrate-managed").count(), 1, "{s}");
 
     // a repeated up (after stop) does not duplicate the block
     env.run(&["stop", env.vm.as_str()], &[]);
-    let up2 = env.run(&["up", env.vm.as_str()], &[]);
-    assert_success(&up2, "a repeated up");
+    let started2 = env.run(&["start", env.vm.as_str()], &[]);
+    assert_success(&started2, "a repeated start");
     let s2 = fs::read_to_string(&conf_path).unwrap();
-    assert_eq!(s2.matches("# BEGIN tartctl-managed").count(), 1, "{s2}");
+    assert_eq!(s2.matches("# BEGIN vmcrate-managed").count(), 1, "{s2}");
     assert!(s2.contains("HostName 192.168.64.2"), "{s2}");
 
-    // destroy removes the entry together with the block
-    env.run(&["destroy", env.vm.as_str(), "-f"], &[]);
+    // rm removes the entry together with the block
+    env.run(&["rm", env.vm.as_str(), "-f"], &[]);
     let s3 = fs::read_to_string(&conf_path).unwrap();
-    assert!(!s3.contains("# BEGIN tartctl-managed"), "{s3}");
+    assert!(!s3.contains("# BEGIN vmcrate-managed"), "{s3}");
     assert!(!s3.contains(&format!("Host {}", env.vm)), "{s3}");
     env.kill_runners();
 }
@@ -742,8 +472,11 @@ fn ssh_config_managed_block() {
 fn ssh_config_sync_can_be_disabled() {
     let env = setup("sshoff");
     env.run(&["create", env.vm.as_str()], &[]);
-    let up = env.run(&["up", env.vm.as_str()], &[("SSH_CONFIG_SYNC", "no")]);
-    assert_success(&up, "up with SSH_CONFIG_SYNC=no");
+    let started = env.run(
+        &["start", env.vm.as_str()],
+        &[("VMCRATE_SSH_CONFIG_SYNC", "no")],
+    );
+    assert_success(&started, "start with SSH_CONFIG_SYNC=no");
     assert!(
         !env.tmp.join("home/.ssh/config").exists(),
         "~/.ssh/config must not be created"
@@ -794,8 +527,8 @@ fn sanitized_mount_flow() {
     );
 
     // up mounts the COPY and read-only
-    let up = env.run(&["up", env.vm.as_str()], &[]);
-    assert_success(&up, "up");
+    let started = env.run(&["start", env.vm.as_str()], &[]);
+    assert_success(&started, "start");
     let run_line = env.run_lines().last().unwrap().clone();
     assert!(
         run_line.contains(&format!("--dir=work:{}:ro", copy.display())),
@@ -849,11 +582,11 @@ fn init_creates_ssh_key_and_is_idempotent() {
 fn keyinstall_uses_expect_and_reports_result() {
     let env = setup("keyinstall");
     env.run(&["create", env.vm.as_str()], &[]);
-    env.run(&["up", env.vm.as_str()], &[]);
+    env.run(&["start", env.vm.as_str()], &[]);
     // keyinstall requires the public key (normally produced by init)
     fs::write(
         env.state_dir().join("id_ed25519_sandbox.pub"),
-        "ssh-ed25519 AAA-fake-key tart-sandbox\n",
+        "ssh-ed25519 AAA-fake-key vmcrate-sandbox\n",
     )
     .unwrap();
 
@@ -880,7 +613,7 @@ fn keyinstall_uses_expect_and_reports_result() {
 fn ssh_and_exec_pass_user_ip_and_command() {
     let env = setup("remote");
     env.run(&["create", env.vm.as_str()], &[]);
-    env.run(&["up", env.vm.as_str()], &[]);
+    env.run(&["start", env.vm.as_str()], &[]);
 
     let exec = env.run(
         &["exec", env.vm.as_str(), "uname", "-m"],
@@ -939,12 +672,12 @@ fn sanitize_fails_closed_when_rsync_fails() {
     );
 
     // up: fail closed — a failed sync must never start the VM
-    let up = env.run(&["up", env.vm.as_str()], &[("RSYNC_FAIL", "1")]);
-    assert_fail(&up, "up with a failing rsync");
+    let started = env.run(&["start", env.vm.as_str()], &[("RSYNC_FAIL", "1")]);
+    assert_fail(&started, "start with a failing rsync");
     assert!(
-        String::from_utf8_lossy(&up.stderr).contains("rsync"),
+        String::from_utf8_lossy(&started.stderr).contains("rsync"),
         "{}",
-        out_str(&up)
+        out_str(&started)
     );
     assert!(
         !env.run_lines().iter().any(|l| l.contains(&env.vm)),
@@ -957,7 +690,7 @@ fn sanitize_fails_closed_when_rsync_fails() {
 #[test]
 fn config_toml_layer_applies() {
     let env = setup("toml");
-    let cfg_dir = env.tmp.join("home/.config/tartctl");
+    let cfg_dir = env.tmp.join("home/.config/vmcrate");
     fs::create_dir_all(&cfg_dir).unwrap();
     fs::write(
         cfg_dir.join("config.toml"),
@@ -977,8 +710,8 @@ fn config_toml_layer_applies() {
     );
 
     // ssh_config_sync = false → ~/.ssh/config must not be created
-    let up = env.run(&["up", env.vm.as_str()], &[]);
-    assert_success(&up, "up");
+    let started = env.run(&["start", env.vm.as_str()], &[]);
+    assert_success(&started, "start");
     assert!(
         !env.tmp.join("home/.ssh/config").exists(),
         "~/.ssh/config must not be created"
@@ -987,17 +720,19 @@ fn config_toml_layer_applies() {
 }
 
 #[test]
-fn sandbox_config_sh_layer_applies() {
-    let env = setup("cfgsh");
-    let cfg = env.tmp.join("custom-config.sh");
-    fs::write(&cfg, "DEFAULT_CPU=\"7\"\nVM_NAME_PREFIX=\"sb-\"\n").unwrap();
+fn config_toml_prefix_and_cpu_apply() {
+    let env = setup("cfgtoml");
+    let cfg_dir = env.tmp.join("home/.config/vmcrate");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    fs::write(
+        cfg_dir.join("config.toml"),
+        "default_cpu = 7\nvm_name_prefix = \"sb-\"\n",
+    )
+    .unwrap();
 
     // the name gets the sb- prefix, the config supplies the CPU default
-    let create = env.run(
-        &["create", "worker", "--image", "local-base"],
-        &[("SANDBOX_CONFIG", cfg.to_str().unwrap())],
-    );
-    assert_success(&create, "create with SANDBOX_CONFIG");
+    let create = env.run(&["create", "worker", "--image", "local-base"], &[]);
+    assert_success(&create, "create with config.toml");
     let conf = fs::read_to_string(env.state_dir().join("sb-worker.conf")).unwrap();
     assert!(conf.contains("CPU=7"), "{conf}");
     assert!(conf.contains("BASE_IMAGE=local-base"), "{conf}");
@@ -1022,8 +757,8 @@ fn ip_command_reports_missing_and_running() {
     );
 
     env.run(&["create", env.vm.as_str()], &[]);
-    let up = env.run(&["up", env.vm.as_str()], &[]);
-    assert_success(&up, "up");
+    let started = env.run(&["start", env.vm.as_str()], &[]);
+    assert_success(&started, "start");
     let ip = env.run(&["ip", env.vm.as_str()], &[]);
     assert_success(&ip, "ip of a running VM");
     assert_eq!(String::from_utf8_lossy(&ip.stdout).trim(), "192.168.64.2");
@@ -1036,10 +771,7 @@ fn broken_state_dir_fails_fast_with_error() {
     // the state dir points at an existing FILE → ensure() fails → clean exit 1
     let blocker = env.tmp.join("blocker");
     fs::write(&blocker, "x").unwrap();
-    let out = env.run(
-        &["list"],
-        &[("SANDBOX_STATE_DIR", blocker.to_str().unwrap())],
-    );
+    let out = env.run(&["ps"], &[("VMCRATE_STATE_DIR", blocker.to_str().unwrap())]);
     assert_fail(&out, "a broken state dir must fail fast");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("ERROR:"), "{err}");
@@ -1083,13 +815,1673 @@ fn linux_guest_gets_linux_mount_paths() {
     let out = String::from_utf8_lossy(&add.stdout);
     assert!(out.contains("/mnt/shared/work"), "{out}");
 
-    let list = env.run(&["mount", env.vm.as_str(), "list"], &[]);
-    assert_success(&list, "mount list on a linux guest");
-    let list_out = String::from_utf8_lossy(&list.stdout);
+    let all = env.run(&["mount", env.vm.as_str(), "list"], &[]);
+    assert_success(&all, "mount all on a linux guest");
+    let list_out = String::from_utf8_lossy(&all.stdout);
     assert!(
         list_out.contains("guest mount root: /mnt/shared"),
         "{list_out}"
     );
     assert!(list_out.contains("# guest: /mnt/shared/work"), "{list_out}");
+    env.kill_runners();
+}
+
+#[test]
+fn security_decisions_land_in_audit_log() {
+    let env = setup("audit");
+    env.run(&["create", &env.vm], &[("RUST_LOG", "")]);
+    // /etc is a system zone — denied regardless of the whitelist
+    let out = env.run(&["mount", &env.vm, "add", "/etc"], &[("RUST_LOG", "")]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("forbidden by the security policy"),
+        "{stderr}"
+    );
+    let audit = fs::read_to_string(env.state_dir().join("logs").join("audit.log")).unwrap();
+    assert!(audit.contains("mount_denied"), "{audit}");
+    assert!(audit.contains("/etc"), "{audit}");
+}
+
+#[test]
+fn verbose_flag_enables_debug_output_on_stderr() {
+    let env = setup("verbose");
+    let out = env.run(&["-v", "ps"], &[("RUST_LOG", "")]);
+    assert!(out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("dispatching command"), "{stderr}");
+}
+
+#[test]
+fn default_stderr_has_no_debug_noise() {
+    let env = setup("quiet-default");
+    let out = env.run(&["ps"], &[("RUST_LOG", "")]);
+    assert!(out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("dispatching command"), "{stderr}");
+}
+
+#[test]
+fn create_with_linux_os_pulls_the_linux_image() {
+    let env = setup("os-linux");
+    let out = env.run(&["create", &env.vm, "--os", "linux"], &[("RUST_LOG", "")]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // regression: the old code cloned the default macOS image for a Linux VM
+    let calls = fs::read_to_string(env.tmp.join("fake").join("calls.log")).unwrap();
+    assert!(
+        calls.contains("clone ghcr.io/cirruslabs/ubuntu:latest"),
+        "{calls}"
+    );
+    let conf = fs::read_to_string(env.state_dir().join(format!("{}.conf", env.vm))).unwrap();
+    assert!(conf.contains("OS=linux"), "{conf}");
+}
+
+#[test]
+fn os_list_reports_the_catalog() {
+    let env = setup("os-list");
+    env.run(&["create", &env.vm], &[("RUST_LOG", "")]);
+
+    let out = env.run(&["os", "list"], &[("RUST_LOG", "")]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("ubuntu"), "{stdout}");
+    assert!(stdout.contains("reserved"), "{stdout}");
+}
+
+#[test]
+fn info_shows_the_vm_facts() {
+    let env = setup("info");
+    env.run(&["create", env.vm.as_str()], &[]);
+    env.run(&["start", env.vm.as_str()], &[]);
+
+    let out = env.run(&["info", env.vm.as_str()], &[]);
+    assert_success(&out, "info of a live VM");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("os:      macos"), "{stdout}");
+    assert!(stdout.contains("tahoe-base"), "{stdout}");
+    assert!(stdout.contains("state:   running"), "{stdout}");
+    assert!(stdout.contains("ip:      192.168.64.2"), "{stdout}");
+    assert!(stdout.contains("mounts:  none"), "{stdout}");
+    assert!(stdout.contains("secrets: 0"), "{stdout}");
+
+    // the facts of a missing VM fail with the canonical error
+    let missing = env.run(&["info", "ghost-vm"], &[]);
+    assert_fail(&missing, "info of a missing VM");
+}
+
+#[test]
+fn cp_copies_host_to_guest_and_back() {
+    let env = setup("cp");
+    env.run(&["create", env.vm.as_str()], &[]);
+    env.run(&["start", env.vm.as_str()], &[]);
+
+    let host_file = env.tmp.join("pushed.txt");
+    fs::write(&host_file, "payload").unwrap();
+    let out = env.run(
+        &[
+            "cp",
+            host_file.to_str().unwrap(),
+            &format!("{}:/tmp/pushed.txt", env.vm),
+        ],
+        &[],
+    );
+    assert_success(&out, "cp host → guest");
+    let log = env.scp_log();
+    assert!(
+        log.contains(&format!("{}:/tmp/pushed.txt", env.vm)),
+        "{log}"
+    );
+
+    let out = env.run(
+        &["cp", &format!("{}:/tmp/out.txt", env.vm), "/dev/null"],
+        &[],
+    );
+    assert_success(&out, "cp guest → host");
+    assert!(env.scp_log().contains("/tmp/out.txt"), "{}", env.scp_log());
+
+    // docker syntax rules: exactly one side must name the VM
+    let bad = env.run(&["cp", "/a", "/b"], &[]);
+    assert_fail(&bad, "cp without a VM side");
+    let both = env.run(
+        &["cp", &format!("{}:/a", env.vm), &format!("{}:/b", env.vm)],
+        &[],
+    );
+    assert_fail(&both, "cp with both sides naming a VM");
+    env.kill_runners();
+}
+
+#[test]
+fn mount_multi_add_and_remove_by_alias() {
+    let env = setup("mountmulti");
+    let a = env.project("projA", &[]);
+    let b = env.project("projB", &[]);
+    let c = env.project("projC", &[]);
+    env.run(&["create", env.vm.as_str()], &[]);
+
+    // several paths in one call via --path (spec syntax)
+    let add = env.run(
+        &[
+            "mount",
+            env.vm.as_str(),
+            "add",
+            "--path",
+            a.to_str().unwrap(),
+            "--path",
+            &format!("{}:work", b.to_str().unwrap()),
+        ],
+        &[],
+    );
+    assert_success(&add, "mount multi add");
+    let mounts = fs::read_to_string(env.mounts_file(&env.vm)).unwrap();
+    assert_eq!(
+        mounts.lines().filter(|l| !l.is_empty()).count(),
+        2,
+        "{mounts}"
+    );
+
+    // a duplicate alias inside one call is rejected before touching .mounts
+    let dup = env.run(
+        &[
+            "mount",
+            env.vm.as_str(),
+            "add",
+            "--path",
+            &format!("{}:work", c.to_str().unwrap()),
+            "--path",
+            &format!("{}:work", b.to_str().unwrap()),
+        ],
+        &[],
+    );
+    assert_fail(&dup, "duplicate alias in one call");
+
+    // an alias already bound to another host is rejected on add
+    let clash = env.run(
+        &[
+            "mount",
+            env.vm.as_str(),
+            "add",
+            "--path",
+            &format!("{}:work", c.to_str().unwrap()),
+        ],
+        &[],
+    );
+    assert_fail(&clash, "alias bound to another host");
+
+    // remove by alias — the host path may be gone, the alias is enough
+    let rm = env.run(
+        &["mount", env.vm.as_str(), "remove", "--alias", "work"],
+        &[],
+    );
+    assert_success(&rm, "remove by alias");
+    let mounts = fs::read_to_string(env.mounts_file(&env.vm)).unwrap();
+    assert!(!mounts.contains("work"), "{mounts}");
+    env.kill_runners();
+}
+
+#[test]
+fn secret_lifecycle_set_list_push_rm_and_storage_denied() {
+    let env = setup("secrets");
+    env.run(&["create", env.vm.as_str()], &[]);
+
+    // the value goes through stdin, never argv
+    let out = env.run_with_stdin(
+        &["secret", env.vm.as_str(), "set", "NPM_TOKEN"],
+        &[],
+        None,
+        Some("abc123\n".to_string()),
+    );
+    assert_success(&out, "secret set");
+    let secret_file = env
+        .state_dir()
+        .join("secrets")
+        .join(env.vm.as_str())
+        .join("NPM_TOKEN");
+    assert_eq!(fs::read_to_string(&secret_file).unwrap(), "abc123");
+    let mode = fs::metadata(&secret_file).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "secret files must be private");
+
+    let out = env.run(&["secret", env.vm.as_str(), "list"], &[]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("NPM_TOKEN"), "{stdout}");
+    assert!(!stdout.contains("abc123"), "values must not leak: {stdout}");
+
+    // push: scp + chmod 600 in the guest; scp/ssh logs contain no values
+    env.run(&["start", env.vm.as_str()], &[]);
+    let out = env.run(
+        &["secret", env.vm.as_str(), "push"],
+        &[("FAKE_SSH_EXIT", "0")],
+    );
+    assert_success(&out, "secret push");
+    let scp_log = fs::read_to_string(env.tmp.join("fake").join("scp.log")).unwrap();
+    assert!(scp_log.contains("~/vmcrate-secrets/NPM_TOKEN"), "{scp_log}");
+    assert!(!scp_log.contains("abc123"), "{scp_log}");
+    let ssh_log = fs::read_to_string(env.tmp.join("fake").join("ssh.log")).unwrap();
+    assert!(ssh_log.contains("chmod 600"), "{ssh_log}");
+    assert!(!ssh_log.contains("abc123"), "{ssh_log}");
+
+    // rm: the host copy is gone; the guest cleanup is best effort
+    let out = env.run(&["secret", env.vm.as_str(), "rm", "NPM_TOKEN"], &[]);
+    assert_success(&out, "secret rm");
+    assert!(!secret_file.exists());
+
+    // the secrets storage itself must not be mountable (fail closed)
+    let storage = env.state_dir().join("secrets");
+    let out = env.run(
+        &["mount", env.vm.as_str(), "add", storage.to_str().unwrap()],
+        &[],
+    );
+    assert_fail(&out, "mounting the secrets storage");
+    env.kill_runners();
+}
+
+#[test]
+fn provision_steps_are_idempotent_logged_and_fail_fast() {
+    let env = setup("provision");
+    let script = env.tmp.join("bootstrap.sh");
+    fs::write(&script, "echo installing\n").unwrap();
+    env.run(&["create", env.vm.as_str()], &[]);
+    env.run(&["start", env.vm.as_str()], &[]);
+
+    // first run executes the step over ssh (/bin/sh -s, script on stdin)
+    let out = env.run(
+        &[
+            "provision",
+            env.vm.as_str(),
+            "--script",
+            script.to_str().unwrap(),
+        ],
+        &[("FAKE_SSH_EXIT", "0")],
+    );
+    assert_success(&out, "provision first run");
+    let ssh_log = fs::read_to_string(env.tmp.join("fake").join("ssh.log")).unwrap();
+    assert!(ssh_log.contains("/bin/sh -s"), "{ssh_log}");
+    let markers = env.state_dir().join("provisioned").join(env.vm.as_str());
+    assert_eq!(fs::read_dir(&markers).unwrap().count(), 1);
+    let prov_log = env
+        .state_dir()
+        .join("logs")
+        .join(format!("{}.provision.log", env.vm));
+    assert!(
+        fs::read_to_string(&prov_log).unwrap().contains("bootstrap"),
+        "{prov_log:?}"
+    );
+
+    // second run skips: no marker growth, no extra ssh call
+    let out = env.run(
+        &[
+            "provision",
+            env.vm.as_str(),
+            "--script",
+            script.to_str().unwrap(),
+        ],
+        &[("FAKE_SSH_EXIT", "0")],
+    );
+    assert_success(&out, "provision second run (skip)");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("already done"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let ssh_log2 = fs::read_to_string(env.tmp.join("fake").join("ssh.log")).unwrap();
+    assert_eq!(
+        ssh_log2.lines().count(),
+        ssh_log.lines().count(),
+        "no extra ssh calls on skip"
+    );
+
+    // --force re-runs the step
+    let out = env.run(
+        &[
+            "provision",
+            env.vm.as_str(),
+            "--script",
+            script.to_str().unwrap(),
+            "--force",
+        ],
+        &[("FAKE_SSH_EXIT", "0")],
+    );
+    assert_success(&out, "provision force");
+    let ssh_log3 = fs::read_to_string(env.tmp.join("fake").join("ssh.log")).unwrap();
+    assert!(ssh_log3.lines().count() > ssh_log.lines().count());
+
+    // a failing step fails fast with the keyinstall hint and no marker
+    fs::write(&script, "exit 3\n").unwrap();
+    let out = env.run(
+        &[
+            "provision",
+            env.vm.as_str(),
+            "--script",
+            script.to_str().unwrap(),
+            "--force",
+        ],
+        &[("FAKE_SSH_EXIT", "1")],
+    );
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("failed"), "{stderr}");
+    assert!(stderr.contains("provision.log"), "{stderr}");
+    assert_eq!(fs::read_dir(&markers).unwrap().count(), 1);
+    env.kill_runners();
+}
+
+#[test]
+fn compose_up_ps_down_full_cycle() {
+    let env = setup("compose");
+    let compose_file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(
+        &compose_file,
+        "settings:\n  prefix: cmp-\nvm:\n  - name: web\n    os: macos\n  - name: db\n    os: linux\n    depends_on: [web]\n",
+    )
+    .unwrap();
+    env.run(&["init"], &[]);
+
+    // config validates the file and applies the per-OS image defaults
+    let out = env.run(
+        &["compose", "-f", compose_file.to_str().unwrap(), "config"],
+        &[],
+    );
+    assert_success(&out, "compose config");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("cmp-web"), "{stdout}");
+    assert!(stdout.contains("ubuntu"), "linux default image: {stdout}");
+
+    // up: create in depends_on order, start each level
+    let f = compose_file.to_str().unwrap().to_string();
+    let out = env.run(&["compose", "-f", &f, "up"], &[]);
+    assert_success(&out, "compose up");
+    let calls = fs::read_to_string(env.tmp.join("fake").join("calls.log")).unwrap();
+    let web_clone = calls.find("clone").expect("web cloned");
+    let db_clone = calls
+        .find("clone ghcr.io/cirruslabs/ubuntu")
+        .expect("db cloned");
+    assert!(web_clone < db_clone, "depends_on order violated:\n{calls}");
+
+    // ps is the global docker-ps equivalent — it covers project VMs too
+    let out = env.run(&["ps"], &[]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for vm in ["cmp-web", "cmp-db"] {
+        let row = stdout
+            .lines()
+            .find(|l| l.starts_with(vm))
+            .unwrap_or_else(|| panic!("{vm} row missing: {stdout}"));
+        assert!(row.contains("RUNNING"), "{row}");
+    }
+
+    let out = env.run(&["compose", "-f", &f, "down"], &[]);
+    assert_success(&out, "compose down");
+    let names = fs::read_to_string(env.tmp.join("fake").join("names")).unwrap();
+    assert!(!names.contains("cmp-web"), "{names}");
+    assert!(!names.contains("cmp-db"), "{names}");
+    env.kill_runners();
+}
+
+#[test]
+fn compose_windows_entry_is_reserved_and_vm_select_works() {
+    let env = setup("compose2");
+    let compose_file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(
+        &compose_file,
+        "vm:\n  - name: a\n  - name: w\n    os: windows\n",
+    )
+    .unwrap();
+    let f = compose_file.to_str().unwrap().to_string();
+
+    // the file validates (windows is reserved), but up refuses with the
+    // canonical message — keep_going lets the run finish with a report
+    let out = env.run(&["compose", "-f", &f, "up", "--keep-going"], &[]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("not supported yet"), "{stderr}");
+
+    let out = env.run(&["compose", "-f", &f, "config"], &[]);
+    assert_success(&out, "compose config keeps the reserved entry");
+    env.kill_runners();
+}
+
+#[test]
+fn compose_net_sync_and_status_wire_linked_guests() {
+    let env = setup("net");
+    let compose_file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(
+        &compose_file,
+        "vm:\n  - name: a\n    links: [b]\n  - name: b\n",
+    )
+    .unwrap();
+    env.run(&["init"], &[]);
+    let f = compose_file.to_str().unwrap().to_string();
+
+    // up runs the links wiring as its final step
+    let out = env.run(&["compose", "-f", &f, "up"], &[("FAKE_SSH_EXIT", "0")]);
+    assert_success(&out, "compose up with links");
+    let ssh_log = fs::read_to_string(env.tmp.join("fake").join("ssh.log")).unwrap();
+    assert!(ssh_log.contains("cat /etc/hosts"), "{ssh_log}");
+    // the sudo step runs through expect (the fake one swallows the script),
+    // so the upload itself is what the scp log proves
+    let scp_log = fs::read_to_string(env.tmp.join("fake").join("scp.log")).unwrap();
+    assert!(scp_log.contains("vmcrate-hosts-"), "{scp_log}");
+
+    // status lists both sides with their IPs
+    let out = env.run(
+        &["compose", "-f", &f, "net", "status"],
+        &[("FAKE_SSH_EXIT", "0")],
+    );
+    assert_success(&out, "compose net status");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("sandbox-a"), "{stdout}");
+    assert!(stdout.contains("sandbox-b"), "{stdout}");
+    assert!(stdout.contains("192.168.64.2"), "{stdout}");
+    env.kill_runners();
+}
+
+#[test]
+fn net_pair_and_unpair_wire_guest_trust() {
+    let env = setup("pair");
+    env.run(&["create", env.vm.as_str()], &[]);
+    let vm2 = format!("{}2", env.vm);
+    env.run(&["create", &vm2], &[]);
+    env.run(&["start", env.vm.as_str()], &[]);
+    env.run(&["start", &vm2], &[]);
+
+    let out = env.run(
+        &["net", "pair", env.vm.as_str(), &vm2],
+        &[("FAKE_SSH_EXIT", "0")],
+    );
+    assert_success(&out, "net pair");
+    let keys = env.state_dir().join("pair-keys");
+    assert_eq!(
+        fs::read_dir(&keys).unwrap().count(),
+        2,
+        "host holds the keypair (private + pub)"
+    );
+    let ssh_log = fs::read_to_string(env.tmp.join("fake").join("ssh.log")).unwrap();
+    assert!(ssh_log.contains("authorized_keys"), "{ssh_log}");
+    assert!(
+        ssh_log.contains(&format!("vmcrate-pair={}", env.vm)),
+        "{ssh_log}"
+    );
+
+    let out = env.run(
+        &["net", "unpair", env.vm.as_str(), &vm2],
+        &[("FAKE_SSH_EXIT", "0")],
+    );
+    assert_success(&out, "net unpair");
+    assert_eq!(
+        fs::read_dir(env.state_dir().join("pair-keys"))
+            .unwrap()
+            .count(),
+        0,
+        "the keypair leaves with the pairing"
+    );
+    let ssh_log = fs::read_to_string(env.tmp.join("fake").join("ssh.log")).unwrap();
+    assert!(ssh_log.contains("grep -v"), "{ssh_log}");
+    env.kill_runners();
+}
+
+#[test]
+fn mount_multi_add_cli_flags_apply_to_every_path() {
+    let env = setup("mountflags");
+    let a = env.project("projA", &[]);
+    let b = env.project("projB", &[]);
+    env.run(&["create", env.vm.as_str()], &[]);
+
+    // --ro applies to every path of the call, spec aliases are kept
+    let out = env.run(
+        &[
+            "mount",
+            env.vm.as_str(),
+            "add",
+            "--ro",
+            "--path",
+            a.to_str().unwrap(),
+            "--path",
+            &format!("{}:docs", b.to_str().unwrap()),
+        ],
+        &[],
+    );
+    assert_success(&out, "multi add with --ro");
+    let mounts = fs::read_to_string(env.mounts_file(&env.vm)).unwrap();
+    assert!(
+        mounts.contains(&format!("{}\tprojA\tro", a.display())),
+        "{mounts}"
+    );
+    assert!(
+        mounts.contains(&format!("{}\tdocs\tro", b.display())),
+        "{mounts}"
+    );
+    env.kill_runners();
+}
+
+#[test]
+fn secret_setf_push_key_wipe_and_guest_cleanup() {
+    let env = setup("secrets2");
+    env.run(&["create", env.vm.as_str()], &[]);
+    env.run(&["start", env.vm.as_str()], &[]);
+
+    // setf stores a whole host file (a key, an npmrc, ...)
+    let file = env.tmp.join("id_rsa_test");
+    fs::write(&file, "PRIVATE-KEY-DATA\n").unwrap();
+    let out = env.run(
+        &[
+            "secret",
+            env.vm.as_str(),
+            "setf",
+            "ID_RSA",
+            file.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_success(&out, "secret setf");
+    let out = env.run_with_stdin(
+        &["secret", env.vm.as_str(), "set", "NPM_TOKEN"],
+        &[],
+        None,
+        Some("tok-123\n".to_string()),
+    );
+    assert_success(&out, "secret set");
+
+    // push --key delivers only the named secret
+    let out = env.run(
+        &["secret", env.vm.as_str(), "push", "--key", "ID_RSA"],
+        &[("FAKE_SSH_EXIT", "0")],
+    );
+    assert_success(&out, "push --key");
+    let scp_log = fs::read_to_string(env.tmp.join("fake").join("scp.log")).unwrap();
+    assert!(scp_log.contains("ID_RSA"), "{scp_log}");
+    assert!(
+        !scp_log.contains("NPM_TOKEN"),
+        "only the named one: {scp_log}"
+    );
+
+    // rm while the VM runs also removes the guest copy
+    let out = env.run(
+        &["secret", env.vm.as_str(), "rm", "ID_RSA"],
+        &[("FAKE_SSH_EXIT", "0")],
+    );
+    assert_success(&out, "secret rm with a running vm");
+    let ssh_log = fs::read_to_string(env.tmp.join("fake").join("ssh.log")).unwrap();
+    assert!(
+        ssh_log.contains("rm -f ~/vmcrate-secrets/ID_RSA"),
+        "{ssh_log}"
+    );
+
+    // wipe clears the whole guest secrets directory
+    let out = env.run(
+        &["secret", env.vm.as_str(), "wipe"],
+        &[("FAKE_SSH_EXIT", "0")],
+    );
+    assert_success(&out, "secret wipe");
+    let ssh_log = fs::read_to_string(env.tmp.join("fake").join("ssh.log")).unwrap();
+    assert!(ssh_log.contains("rm -rf ~/vmcrate-secrets"), "{ssh_log}");
+    env.kill_runners();
+}
+
+#[test]
+fn provision_only_filter_and_multi_script_markers() {
+    let env = setup("provision2");
+    let a = env.tmp.join("01-deps.sh");
+    let b = env.tmp.join("02-tools.sh");
+    fs::write(&a, "echo deps\n").unwrap();
+    fs::write(&b, "echo tools\n").unwrap();
+    env.run(&["create", env.vm.as_str()], &[]);
+    env.run(&["start", env.vm.as_str()], &[]);
+
+    // both scripts run in the declared order, markers get a global sequence
+    let out = env.run(
+        &[
+            "provision",
+            env.vm.as_str(),
+            "--script",
+            a.to_str().unwrap(),
+            "--script",
+            b.to_str().unwrap(),
+        ],
+        &[("FAKE_SSH_EXIT", "0")],
+    );
+    assert_success(&out, "multi-script provision");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("2 step(s) executed"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let markers = env.state_dir().join("provisioned").join(env.vm.as_str());
+    let mut names: Vec<String> = fs::read_dir(&markers)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    // the marker name is <seq>-<slug>; the slug itself carries the script number
+    assert_eq!(
+        names,
+        vec!["01-01-deps.done", "02-02-tools.done"],
+        "{names:?}"
+    );
+    let log = env
+        .state_dir()
+        .join("logs")
+        .join(format!("{}.provision.log", env.vm));
+    let log_src = fs::read_to_string(&log).unwrap();
+    assert!(
+        log_src.find("step 1 01-deps").unwrap() < log_src.find("step 2 02-tools").unwrap(),
+        "{log_src}"
+    );
+
+    // --only with --force re-runs exactly one step
+    fs::remove_dir_all(&markers).unwrap();
+    let out = env.run(
+        &[
+            "provision",
+            env.vm.as_str(),
+            "--script",
+            a.to_str().unwrap(),
+            "--script",
+            b.to_str().unwrap(),
+            "--only",
+            "2",
+            "--force",
+        ],
+        &[("FAKE_SSH_EXIT", "0")],
+    );
+    assert_success(&out, "provision --only 2 --force");
+    let mut names: Vec<String> = fs::read_dir(&markers)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    // a fresh run renumbers from 1 — only the selected step has a marker
+    assert_eq!(names, vec!["01-02-tools.done"], "{names:?}");
+    env.kill_runners();
+}
+
+#[test]
+fn compose_profiles_vm_select_exec_logs_and_pull() {
+    let env = setup("compose3");
+    env.run(&["init"], &[]);
+    let compose_file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(
+        &compose_file,
+        "vm:\n  - name: base\n  - name: extra\n    os: linux\n    profiles: [full]\n    depends_on: [base]\n",
+    )
+    .unwrap();
+    let f = compose_file.to_str().unwrap().to_string();
+
+    // without the profile only the unprofiled VM comes up
+    let out = env.run(&["compose", "-f", &f, "up"], &[]);
+    assert_success(&out, "compose up without a profile");
+    let names = fs::read_to_string(env.tmp.join("fake").join("names")).unwrap();
+    assert!(names.contains("sandbox-base"), "{names}");
+    assert!(!names.contains("sandbox-extra"), "{names}");
+    // exec resolves the VM by name — a wrong pick would target the not yet
+    // created extra and fail
+    let out = env.run(
+        &["compose", "-f", &f, "exec", "base", "uname", "-m"],
+        &[("FAKE_SSH_EXIT", "0")],
+    );
+    assert_success(&out, "compose exec base");
+
+    // --profile full brings the rest up (base already exists — skipped)
+    let out = env.run(&["compose", "-f", &f, "up", "--profile", "full"], &[]);
+    assert_success(&out, "compose up --profile full");
+    let names = fs::read_to_string(env.tmp.join("fake").join("names")).unwrap();
+    assert!(names.contains("sandbox-extra"), "{names}");
+
+    // exec delegates the command over ssh
+    let out = env.run(
+        &["compose", "-f", &f, "exec", "base", "uname", "-m"],
+        &[("FAKE_SSH_EXIT", "0")],
+    );
+    assert_success(&out, "compose exec");
+    let ssh_log = fs::read_to_string(env.tmp.join("fake").join("ssh.log")).unwrap();
+    assert!(ssh_log.contains("uname -m"), "{ssh_log}");
+
+    // logs shows the tail of the tart run log
+    fs::write(
+        env.state_dir().join("logs").join("sandbox-base.log"),
+        "line1\nline2\n",
+    )
+    .unwrap();
+    let out = env.run(&["compose", "-f", &f, "logs", "base"], &[]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("line2"), "{stdout}");
+
+    // pull fetches the effective images (the linux default included)
+    let out = env.run(&["compose", "-f", &f, "pull"], &[]);
+    assert_success(&out, "compose pull");
+    let calls = fs::read_to_string(env.tmp.join("fake").join("calls.log")).unwrap();
+    assert_eq!(
+        calls.matches("pull ghcr.io/cirruslabs/ubuntu").count(),
+        1,
+        "deduplicated: {calls}"
+    );
+    env.kill_runners();
+}
+
+#[test]
+fn compose_down_cleans_ssh_config_and_keep_going_reports() {
+    let env = setup("compose4");
+    env.run(&["init"], &[]);
+    let compose_file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(&compose_file, "vm:\n  - name: solo\n").unwrap();
+    let f = compose_file.to_str().unwrap().to_string();
+
+    let out = env.run(&["compose", "-f", &f, "up"], &[]);
+    assert_success(&out, "compose up");
+    // the managed ~/.ssh/config block knows the VM (ssh_config_sync is on)
+    let ssh_config = fs::read_to_string(env.tmp.join("home").join(".ssh").join("config")).unwrap();
+    assert!(ssh_config.contains("Host sandbox-solo"), "{ssh_config}");
+
+    let out = env.run(&["compose", "-f", &f, "stop"], &[]);
+    assert_success(&out, "compose stop");
+    let out = env.run(&["ps"], &[]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let row = stdout
+        .lines()
+        .find(|l| l.starts_with("sandbox-solo"))
+        .unwrap_or_default();
+    assert!(row.contains("stopped"), "{stdout}");
+
+    let out = env.run(&["compose", "-f", &f, "down"], &[]);
+    assert_success(&out, "compose down");
+    let ssh_config = fs::read_to_string(env.tmp.join("home").join(".ssh").join("config")).unwrap();
+    assert!(!ssh_config.contains("Host sandbox-solo"), "{ssh_config}");
+    // docker-ps semantics: a removed VM leaves the table entirely
+    let out = env.run(&["ps"], &[]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("sandbox-solo"), "{stdout}");
+
+    // keep-going: a failing VM is reported, the healthy one still comes up
+    let compose_file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(
+        &compose_file,
+        "vm:\n  - name: bad\n    os: windows\n  - name: good\n",
+    )
+    .unwrap();
+    let out = env.run(&["compose", "-f", &f, "up", "--keep-going"], &[]);
+    assert!(!out.status.success(), "failed VMs surface as exit code 1");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("not supported yet"), "{stderr}");
+    assert!(stderr.contains("failed VMs: bad"), "{stderr}");
+    let names = fs::read_to_string(env.tmp.join("fake").join("names")).unwrap();
+    assert!(names.contains("sandbox-good"), "{names}");
+    env.kill_runners();
+}
+
+#[test]
+fn net_sync_is_idempotent_and_push_key_stores_secret() {
+    let env = setup("net2");
+    env.run(&["init"], &[]);
+    let compose_file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(
+        &compose_file,
+        "vm:\n  - name: a\n    links: [b]\n  - name: b\n",
+    )
+    .unwrap();
+    let f = compose_file.to_str().unwrap().to_string();
+
+    let out = env.run(&["compose", "-f", &f, "up"], &[("FAKE_SSH_EXIT", "0")]);
+    assert_success(&out, "compose up with links");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("hosts sync — 2 updated, 0 skipped"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let scp_log = fs::read_to_string(env.tmp.join("fake").join("scp.log")).unwrap();
+    let uploads = scp_log.matches("vmcrate-hosts-").count();
+    assert!(uploads >= 2, "both linked guests were synced: {scp_log}");
+    // the shim keeps the last uploaded hosts file (b's block): it lists the
+    // PEER (a), not the guest itself
+    let hosts = fs::read_to_string(env.tmp.join("fake").join("hosts")).unwrap();
+    assert!(hosts.contains("BEGIN vmcrate-managed"), "{hosts}");
+    assert!(
+        hosts.contains("192.168.64.2 sandbox-a.vmcrate.local a.vmcrate.local"),
+        "{hosts}"
+    );
+
+    // the second sync converges to the same content (no block growth)
+    let out = env.run(
+        &["compose", "-f", &f, "net", "sync"],
+        &[("FAKE_SSH_EXIT", "0")],
+    );
+    assert_success(&out, "second net sync");
+    let hosts2 = fs::read_to_string(env.tmp.join("fake").join("hosts")).unwrap();
+    assert_eq!(hosts2, hosts, "sync converged to the same block");
+
+    // status reads the block back and reports it as synced
+    let out = env.run(
+        &["compose", "-f", &f, "net", "status"],
+        &[("FAKE_SSH_EXIT", "0")],
+    );
+    assert_success(&out, "compose net status");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("sandbox-a"), "{stdout}");
+    assert!(stdout.contains("sandbox-b"), "{stdout}");
+    assert!(stdout.contains("192.168.64.2"), "{stdout}");
+    assert!(stdout.contains("synced"), "{stdout}");
+
+    // pair --push-key: the private half travels as a proper secret
+    let out = env.run(
+        &["net", "pair", "a", "b", "--push-key"],
+        &[("FAKE_SSH_EXIT", "0")],
+    );
+    assert_success(&out, "net pair --push-key");
+    let out = env.run(&["secret", "a", "list"], &[]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("pair-sandbox-b"), "{stdout}");
+    let scp_log = fs::read_to_string(env.tmp.join("fake").join("scp.log")).unwrap();
+    assert!(scp_log.contains("pair-sandbox-b"), "{scp_log}");
+
+    // unpair removes the pushed secret together with the authorized line
+    let out = env.run(&["net", "unpair", "a", "b"], &[("FAKE_SSH_EXIT", "0")]);
+    assert_success(&out, "net unpair");
+    let out = env.run(&["secret", "a", "list"], &[]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("pair-sandbox-b"), "{stdout}");
+    env.kill_runners();
+}
+
+#[test]
+fn build_recipe_produces_reusable_stopped_image() {
+    let env = setup("build");
+    env.run(&["init"], &[]);
+    let script = env.tmp.join("01-setup.sh");
+    fs::write(&script, "echo building\n").unwrap();
+    let recipe = env.tmp.join("Sandboxfile.yaml");
+    fs::write(
+        &recipe,
+        "from: ghcr.io/cirruslabs/macos-tahoe-base:latest\ntag: sandbox-img1\nrun:\n  - scripts/01-setup.sh\n  - echo inline-step\n",
+    )
+    .unwrap();
+    let fake = env.tmp.join("fake");
+    fs::create_dir_all(fake.join("scripts")).unwrap();
+    fs::write(fake.join("scripts/01-setup.sh"), "echo building\n").unwrap();
+
+    let out = env.run(
+        &["build", "-f", recipe.to_str().unwrap()],
+        &[("FAKE_SSH_EXIT", "0")],
+    );
+    assert_success(&out, "vmcrate build");
+    let calls = fs::read_to_string(fake.join("calls.log")).unwrap();
+    // the base was cloned into the tag, the tag was booted and stopped
+    assert!(
+        calls.contains("clone ghcr.io/cirruslabs/macos-tahoe-base:latest sandbox-img1"),
+        "{calls}"
+    );
+    assert!(calls.contains("run --no-graphics sandbox-img1"), "{calls}");
+    assert!(
+        calls.ends_with("stop sandbox-img1\n") || calls.contains("stop sandbox-img1"),
+        "{calls}"
+    );
+    // both steps ran inside the guest (script file + inline command)
+    let ssh_log = fs::read_to_string(fake.join("ssh.log")).unwrap();
+    assert_eq!(ssh_log.matches("/bin/sh -s").count(), 2, "{ssh_log}");
+    // the built image exists in tart and is stopped
+    let names = fs::read_to_string(fake.join("names")).unwrap();
+    assert!(names.contains("sandbox-img1"), "{names}");
+
+    // rebuilding over an existing tag is refused
+    let out = env.run(
+        &["build", "-f", recipe.to_str().unwrap()],
+        &[("FAKE_SSH_EXIT", "0")],
+    );
+    assert_fail(&out, "rebuild over an existing image");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("already exists"), "{stderr}");
+    env.kill_runners();
+}
+
+#[test]
+fn compose_builds_missing_image_on_demand() {
+    let env = setup("composebuild");
+    env.run(&["init"], &[]);
+    let recipe = env.tmp.join("Sandboxfile.yaml");
+    fs::write(
+        &recipe,
+        "from: ghcr.io/cirruslabs/ubuntu:latest\ntag: sandbox-base-img\nrun:\n  - echo baked\n",
+    )
+    .unwrap();
+    let compose_file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(
+        &compose_file,
+        "vm:\n  - name: app\n    build: Sandboxfile.yaml\n    auto_provision: true\n    provision: [bake.sh]\n    secrets: [NPM_TOKEN]\n",
+    )
+    .unwrap();
+    let f = compose_file.to_str().unwrap().to_string();
+    fs::write(env.tmp.join("bake.sh"), "echo baked\n").unwrap();
+
+    // config shows the build entry
+    let out = env.run(&["compose", "-f", &f, "config"], &[]);
+    assert_success(&out, "compose config with build");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("build: "), "{stdout}");
+    assert!(stdout.contains("sandbox-base-img"), "{stdout}");
+
+    // up builds the missing image, then clones the VM from it
+    let out = env.run(&["compose", "-f", &f, "up"], &[("FAKE_SSH_EXIT", "0")]);
+    assert_success(&out, "compose up with build");
+    let calls = fs::read_to_string(env.tmp.join("fake").join("calls.log")).unwrap();
+    assert!(
+        calls.contains("clone ghcr.io/cirruslabs/ubuntu:latest sandbox-base-img"),
+        "{calls}"
+    );
+    assert!(
+        calls.contains("clone sandbox-base-img sandbox-app"),
+        "{calls}"
+    );
+    // post_up provisioned the freshly created VM from the compose file
+    let app_markers = env.state_dir().join("provisioned").join("sandbox-app");
+    assert_eq!(
+        fs::read_dir(&app_markers).unwrap().count(),
+        1,
+        "post_up provisioned the VM"
+    );
+    // a re-run skips the build (the image already exists)
+    let pulls = calls.matches("pull ").count();
+    let out = env.run_with_stdin(
+        &["secret", "app", "set", "NPM_TOKEN"],
+        &[],
+        None,
+        Some("tok-777\n".to_string()),
+    );
+    assert_success(&out, "secret set for the compose VM");
+    let out = env.run(&["compose", "-f", &f, "up"], &[("FAKE_SSH_EXIT", "0")]);
+    assert_success(&out, "compose up re-run");
+    let calls = fs::read_to_string(env.tmp.join("fake").join("calls.log")).unwrap();
+    assert_eq!(
+        calls.matches("pull ").count(),
+        pulls,
+        "no rebuild on re-run"
+    );
+    // now that the VM exists the secret can be stored; the next up pushes it
+    let out = env.run(&["compose", "-f", &f, "up"], &[("FAKE_SSH_EXIT", "0")]);
+    assert_success(&out, "compose up pushes the secret");
+    let scp_log = fs::read_to_string(env.tmp.join("fake").join("scp.log")).unwrap();
+    assert!(scp_log.contains("NPM_TOKEN"), "{scp_log}");
+    env.kill_runners();
+}
+
+#[test]
+fn compose_command_validates_a_minimal_project() {
+    let env = setup("alias");
+    let compose_file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(&compose_file, "vm:\n  - name: a\n").unwrap();
+    let out = env.run(
+        &["compose", "-f", compose_file.to_str().unwrap(), "config"],
+        &[],
+    );
+    assert_success(&out, "the compose command validates a minimal project");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("sandbox-a"), "{stdout}");
+    // a minimal VM prints no empty sections
+    assert!(!stdout.contains("  mounts:"), "{stdout}");
+    assert!(!stdout.contains("  secrets:"), "{stdout}");
+    assert!(!stdout.contains("  provision:"), "{stdout}");
+    assert!(!stdout.contains("  links:"), "{stdout}");
+    assert!(!stdout.contains("  profiles:"), "{stdout}");
+    assert!(!stdout.contains("  depends_on:"), "{stdout}");
+}
+
+#[test]
+fn compose_rejects_image_and_build_together() {
+    let env = setup("composeconf");
+    let compose_file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(
+        &compose_file,
+        "vm:\n  - name: a\n    image: ghcr.io/cirruslabs/ubuntu:latest\n    build: Sandboxfile.yaml\n",
+    )
+    .unwrap();
+    let out = env.run(
+        &["compose", "-f", compose_file.to_str().unwrap(), "config"],
+        &[],
+    );
+    assert_fail(&out, "image + build together");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("either image or build"), "{stderr}");
+}
+
+#[test]
+fn compose_net_status_distinguishes_down_and_stale() {
+    let env = setup("net3");
+    env.run(&["init"], &[]);
+    let compose_file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(
+        &compose_file,
+        "vm:\n  - name: a\n    links: [b]\n  - name: b\n    links: [a]\n",
+    )
+    .unwrap();
+    let f = compose_file.to_str().unwrap().to_string();
+
+    // both created, only a is up: a runs but its peer has no IP yet
+    env.run(&["create", "a"], &[]);
+    env.run(&["create", "b"], &[]);
+    env.run(&["start", "a"], &[]);
+    let out = env.run(&["compose", "-f", &f, "net", "status"], &[]);
+    assert_success(&out, "compose net status with a down peer");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("down"), "{stdout}");
+    assert!(!stdout.contains("synced"), "{stdout}");
+
+    // after b comes up the peers are known, but no hosts block was ever
+    // synced (this compose was never compose-up-ed) — stale, not synced
+    env.run(&["start", "b"], &[]);
+    let out = env.run(
+        &["compose", "-f", &f, "net", "status"],
+        &[("FAKE_SSH_EXIT", "0")],
+    );
+    assert_success(&out, "compose net status without a synced block");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("stale"), "{stdout}");
+    assert!(!stdout.contains("synced"), "{stdout}");
+    env.kill_runners();
+}
+
+#[test]
+fn compose_net_sync_counts_skipped_when_a_peer_is_down() {
+    let env = setup("net4");
+    env.run(&["init"], &[]);
+    let compose_file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(
+        &compose_file,
+        "vm:\n  - name: a\n    links: [b]\n  - name: b\n",
+    )
+    .unwrap();
+    let f = compose_file.to_str().unwrap().to_string();
+    env.run(&["create", "a"], &[]);
+    env.run(&["create", "b"], &[]);
+    env.run(&["start", "a"], &[]);
+
+    // b is stopped — it cannot be synced and must be counted as skipped
+    let out = env.run(
+        &["compose", "-f", &f, "net", "sync"],
+        &[("FAKE_SSH_EXIT", "0")],
+    );
+    assert_success(&out, "compose net sync with a down peer");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("1 synced, 1 skipped"), "{stdout}");
+
+    // a ssh failure on the running peer is the Err branch — also counted as
+    // skipped, together with the stopped one
+    let out = env.run(
+        &["compose", "-f", &f, "net", "sync"],
+        &[("FAKE_SSH_EXIT", "1")],
+    );
+    assert_success(&out, "compose net sync with an ssh failure");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("0 synced, 2 skipped"), "{stdout}");
+    env.kill_runners();
+}
+
+#[test]
+fn rust_log_env_beats_cli_flags() {
+    let env = setup("rustlog");
+    // RUST_LOG is stronger than the flags: debug output without -v
+    let out = env.run(&["ps"], &[("RUST_LOG", "debug")]);
+    assert!(out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("dispatching command"), "{stderr}");
+}
+
+#[test]
+fn compose_up_no_provision_flag_skips_steps() {
+    let env = setup("noprov");
+    env.run(&["init"], &[]);
+    fs::write(env.tmp.join("bake.sh"), "echo baked\n").unwrap();
+    let compose_file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(
+        &compose_file,
+        "vm:\n  - name: app\n    auto_provision: true\n    provision: [bake.sh]\n",
+    )
+    .unwrap();
+    let f = compose_file.to_str().unwrap().to_string();
+
+    // --no-provision must skip the steps: no provision log, no markers
+    let out = env.run(
+        &["compose", "-f", &f, "up", "--no-provision"],
+        &[("FAKE_SSH_EXIT", "0")],
+    );
+    assert_success(&out, "compose up --no-provision");
+    assert!(
+        !env.state_dir()
+            .join("provisioned")
+            .join("sandbox-app")
+            .exists(),
+        "no markers without provisioning"
+    );
+
+    // the plain up provisions afterwards
+    let out = env.run(&["compose", "-f", &f, "up"], &[("FAKE_SSH_EXIT", "0")]);
+    assert_success(&out, "compose up (provisions now)");
+    let app_markers = env.state_dir().join("provisioned").join("sandbox-app");
+    assert_eq!(fs::read_dir(&app_markers).unwrap().count(), 1);
+    env.kill_runners();
+}
+
+#[test]
+fn compose_pull_downloads_images_missing_locally() {
+    let env = setup("pullmiss");
+    env.run(&["init"], &[]);
+    let compose_file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(
+        &compose_file,
+        "vm:\n  - name: one\n    image: ghcr.io/cirruslabs/fedora:41\n",
+    )
+    .unwrap();
+    let f = compose_file.to_str().unwrap().to_string();
+
+    // the image is not local yet — pull must fetch it
+    let out = env.run(&["compose", "-f", &f, "pull"], &[]);
+    assert_success(&out, "compose pull");
+    let calls = fs::read_to_string(env.tmp.join("fake").join("calls.log")).unwrap();
+    assert!(
+        calls.contains("pull ghcr.io/cirruslabs/fedora:41"),
+        "{calls}"
+    );
+    let names = fs::read_to_string(env.tmp.join("fake").join("names")).unwrap();
+    assert!(names.contains("ghcr.io/cirruslabs/fedora:41"), "{names}");
+}
+
+#[test]
+fn compose_env_interpolates_host_side_config() {
+    let env = setup("composeenv");
+    let dir = env.project(
+        "proj",
+        &[
+            (
+                "vmcrate-compose.yaml",
+                "settings:\n  prefix: ${PFX:-sandbox-}\nvm:\n  - name: ${SVC}\n    image: ${IMG}\n    cpu: ${CPU:-4}\n    mounts: [\"${DIR}/src:work\"]\n    provision: [\"${DIR}/init.sh\"]\n",
+            ),
+            (
+                ".env",
+                "PFX=team-\nSVC=web\nIMG=ghcr.io/cirruslabs/ubuntu:latest\nDIR=/data\n",
+            ),
+        ],
+    );
+    let f = dir
+        .join("vmcrate-compose.yaml")
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    // every host-side field picks up its .env value (or the default)
+    let out = env.run(&["compose", "-f", &f, "config"], &[]);
+    assert_success(&out, "compose config with .env");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("vm team-web:"), "{stdout}");
+    assert!(
+        stdout.contains("image: ghcr.io/cirruslabs/ubuntu:latest"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("cpu: 4"), "{stdout}");
+    assert!(stdout.contains("/data/src:work"), "{stdout}");
+    assert!(stdout.contains("/data/init.sh"), "{stdout}");
+
+    // compose precedence: the shell environment wins over the .env file
+    let out = env.run(
+        &["compose", "-f", &f, "config"],
+        &[("IMG", "ghcr.io/other/img:2")],
+    );
+    assert_success(&out, "shell env overrides .env");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("image: ghcr.io/other/img:2"), "{stdout}");
+}
+
+#[test]
+fn compose_env_required_variable_fails_closed() {
+    let env = setup("envreq");
+    let dir = env.project(
+        "proj",
+        &[(
+            "vmcrate-compose.yaml",
+            "vm:\n  - name: web\n    image: ${IMG:?set IMG in .env}\n",
+        )],
+    );
+    let f = dir
+        .join("vmcrate-compose.yaml")
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    // no .env: the :? operator refuses to guess — the message names the fix
+    let out = env.run(&["compose", "-f", &f, "config"], &[]);
+    assert_fail(&out, "required variable without .env");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("IMG"), "{stderr}");
+    assert!(stderr.contains("set IMG in .env"), "{stderr}");
+
+    // with the value provided the same file validates
+    fs::write(dir.join(".env"), "IMG=ghcr.io/cirruslabs/ubuntu:latest\n").unwrap();
+    let out = env.run(&["compose", "-f", &f, "config"], &[]);
+    assert_success(&out, "required variable provided");
+}
+
+#[test]
+fn compose_env_file_flag_and_unset_warning() {
+    let env = setup("envflag");
+    let dir = env.project(
+        "proj",
+        &[
+            (
+                "vmcrate-compose.yaml",
+                "vm:\n  - name: a\n    image: ${IMG}\n",
+            ),
+            ("custom.env", "IMG=custom-img\n"),
+        ],
+    );
+    let f = dir
+        .join("vmcrate-compose.yaml")
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    // an explicit --env-file must exist (the error names the fact)
+    let out = env.run(
+        &["compose", "-f", &f, "--env-file", "missing.env", "config"],
+        &[],
+    );
+    assert_fail(&out, "missing --env-file");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("does not exist"), "{stderr}");
+
+    // a valid explicit file feeds the interpolation
+    let custom = dir.join("custom.env").to_str().unwrap().to_string();
+    let out = env.run(&["compose", "-f", &f, "--env-file", &custom, "config"], &[]);
+    assert_success(&out, "--env-file feeds interpolation");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("image: custom-img"), "{stdout}");
+
+    // no .env at all: an unset plain variable degrades to empty with a
+    // labeled warning (field + variable name), not an error
+    let out = env.run(&["compose", "-f", &f, "config"], &[]);
+    assert_success(&out, "unset variable is a warning, not an error");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("WARNING"), "{stderr}");
+    assert!(stderr.contains("a: image"), "{stderr}");
+    assert!(stderr.contains("'IMG' is not set"), "{stderr}");
+}
+
+#[test]
+fn build_recipe_uses_env_for_from_and_tag() {
+    let env = setup("buildenv");
+    env.run(&["init"], &[]);
+    let dir = env.project(
+        "recipe",
+        &[
+            (
+                "Sandboxfile.yaml",
+                "from: ${BASE:?set BASE}\ntag: ${TAG}\nos: linux\nrun:\n  - echo baked\n",
+            ),
+            (
+                ".env",
+                "BASE=ghcr.io/cirruslabs/ubuntu:latest\nTAG=envbuilt-img\n",
+            ),
+        ],
+    );
+    let r = dir.join("Sandboxfile.yaml").to_str().unwrap().to_string();
+
+    // the missing required base fails with the recipe field named
+    let dir2 = env.project(
+        "recipe2",
+        &[("Sandboxfile.yaml", "from: ${BASE:?set BASE}\ntag: t\n")],
+    );
+    let r2 = dir2.join("Sandboxfile.yaml").to_str().unwrap().to_string();
+    let out = env.run(&["build", "-f", &r2], &[]);
+    assert_fail(&out, "required BASE without .env");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("BASE"), "{stderr}");
+
+    // with .env the recipe builds the interpolated base into the given tag
+    let out = env.run(&["build", "-f", &r], &[("FAKE_SSH_EXIT", "0")]);
+    assert_success(&out, "build with .env");
+    let calls = fs::read_to_string(env.tmp.join("fake").join("calls.log")).unwrap();
+    assert!(
+        calls.contains("clone ghcr.io/cirruslabs/ubuntu:latest envbuilt-img"),
+        "{calls}"
+    );
+
+    // --tag overrides the (interpolated) recipe tag: a distinct image
+    let out = env.run(
+        &["build", "-f", &r, "--tag", "ovr-img"],
+        &[("FAKE_SSH_EXIT", "0")],
+    );
+    assert_success(&out, "--tag overrides the recipe tag");
+    let calls = fs::read_to_string(env.tmp.join("fake").join("calls.log")).unwrap();
+    assert!(
+        calls.contains("clone ghcr.io/cirruslabs/ubuntu:latest ovr-img"),
+        "{calls}"
+    );
+    env.kill_runners();
+}
+
+#[test]
+fn locale_ru_switches_output_language() {
+    let env = setup("locale");
+    let out = env.run(&["init"], &[("VMCRATE_LOCALE", "ru")]);
+    assert_success(&out, "init with the ru locale");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("бэкенд"), "{stdout}");
+    assert!(stdout.contains("готово"), "{stdout}");
+    // an unknown locale fails closed in the config layer
+    let out = env.run(&["init"], &[("VMCRATE_LOCALE", "de")]);
+    assert_fail(&out, "unknown locale");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("LOCALE='de'"), "{stderr}");
+}
+
+#[test]
+fn init_fails_closed_when_backend_binary_is_missing() {
+    let env = setup("initmissing");
+    // the backend binary points nowhere: init must refuse loudly, not half-work
+    let out = env.run(&["init"], &[("VMCRATE_TART_BIN", "/nonexistent-dir/tart")]);
+    assert_fail(&out, "init without the backend binary");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("Tart not found"), "{stderr}");
+    // no SSH key was generated behind the failure
+    assert!(
+        !env.state_dir().join("id_ed25519_sandbox").exists(),
+        "the key must not be created when the backend is missing"
+    );
+}
+
+#[test]
+fn every_command_refuses_a_missing_backend_binary() {
+    let env = setup("nomissing");
+    // one shared probe across the command surface: require_backend is the
+    // single admission gate, so a missing binary fails everywhere the same way
+    for args in [
+        vec!["ps"],
+        vec!["pull", "some:image"],
+        vec!["create", "sandbox-x"],
+        vec!["start", "sandbox-x"],
+        vec!["stop", "sandbox-x"],
+        vec!["rm", "sandbox-x", "-f"],
+    ] {
+        let out = env.run(&args, &[("VMCRATE_TART_BIN", "/nonexistent-dir/tart")]);
+        let joined = args.join(" ");
+        assert_fail(&out, &format!("{joined} without the backend"));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("Tart not found"), "{joined}: {stderr}");
+    }
+}
+
+#[test]
+fn create_warns_when_the_disk_size_cannot_be_set() {
+    let env = setup("diskfail");
+    // the fake refuses the disk resize: create survives with a named warning
+    // (the VM keeps the base image size) — the error path must stay visible
+    let out = env.run(
+        &["create", env.vm.as_str(), "--disk", "80"],
+        &[("FAKE_DISK_FAIL", "1")],
+    );
+    assert_success(&out, "create survives a failed disk resize");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(&format!(
+            "cannot set the disk size to 80GB for '{}'",
+            env.vm
+        )),
+        "{stderr}"
+    );
+    assert!(stderr.contains("keeps the base image size"), "{stderr}");
+    // the VM itself was created and is fully registered
+    assert!(
+        env.state_dir().join(format!("{}.conf", env.vm)).exists(),
+        "the conf exists despite the failed resize"
+    );
+    let calls = env.calls_log();
+    assert!(
+        calls.contains(&format!("set {} --disk-size 80", env.vm)),
+        "{calls}"
+    );
+}
+
+#[test]
+fn stack_is_no_longer_a_command() {
+    // the compose->stack->compose round trip ended on docker conventions;
+    // the abandoned name must fail loudly, not silently alias
+    let env = setup("nostack");
+    let out = env.run(&["stack", "up"], &[]);
+    assert_fail(&out, "the abandoned stack name is not a command");
+    let err = out_str(&out);
+    assert!(err.contains("error:"), "{err}");
+}
+
+#[test]
+fn logs_tails_the_run_log_and_reports_missing() {
+    let env = setup("logs");
+    // no log yet → a clear message, not a raw io error
+    let missing = env.run(&["logs", env.vm.as_str()], &[]);
+    assert_fail(&missing, "logs of a VM that never started");
+    assert!(
+        out_str(&missing).contains("no run log"),
+        "{}",
+        out_str(&missing)
+    );
+
+    env.run(&["create", env.vm.as_str()], &[]);
+    let log = env.state_dir().join("logs").join(format!("{}.log", env.vm));
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let body: String = (0..60).map(|i| format!("line {i}\n")).collect();
+    fs::write(&log, &body).unwrap();
+    let out = env.run(&["logs", env.vm.as_str()], &[]);
+    assert_success(&out, "logs shows the tail");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("line 59"), "{stdout}");
+    assert!(
+        !stdout.contains("line 5\n"),
+        "only the tail is shown: {stdout}"
+    );
+}
+
+#[test]
+fn restart_stops_and_starts_and_starts_a_stopped_vm() {
+    let env = setup("restart");
+    env.run(&["create", env.vm.as_str()], &[]);
+    env.run(&["start", env.vm.as_str()], &[]);
+
+    // a running VM is stopped and started again, the pid/log pair is fresh
+    let out = env.run(&["restart", env.vm.as_str()], &[]);
+    assert_success(&out, "restart of a running VM");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("restarting"), "{stdout}");
+    assert!(stdout.contains("stopping"), "{stdout}");
+    assert!(stdout.contains("is running, IP:"), "{stdout}");
+    let log = env.calls_log();
+    assert!(log.contains("stop"), "{log}");
+    assert!(log.matches("run ").count() >= 2, "started twice: {log}");
+
+    // docker semantics: restarting a stopped VM just starts it
+    let calls_before = env.calls_log().lines().count();
+    env.run(&["stop", env.vm.as_str()], &[]);
+    let baseline = env.calls_log().lines().count();
+    assert!(
+        baseline >= calls_before,
+        "stop must append to the calls log"
+    );
+    let out = env.run(&["restart", env.vm.as_str()], &[]);
+    assert_success(&out, "restart of a stopped VM");
+    let after_stop = env.calls_log();
+    let stop_count_after = after_stop.matches("stop").count();
+    let baseline_count = env
+        .calls_log()
+        .lines()
+        .take(baseline)
+        .filter(|l| l.contains("stop"))
+        .count();
+    assert_eq!(
+        stop_count_after, baseline_count,
+        "no extra stop: {after_stop}"
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("is running, IP:"),
+        "{}",
+        out_str(&out)
+    );
+    env.kill_runners();
+}
+
+#[test]
+fn compose_restart_bring_every_vm_back() {
+    let env = setup("comprestart");
+    let compose_file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(
+        &compose_file,
+        "settings:\n  prefix: rst-\nvm:\n  - name: a\n  - name: b\n",
+    )
+    .unwrap();
+    let f = compose_file.to_str().unwrap().to_string();
+    env.run(&["init"], &[]);
+    let up = env.run(&["compose", "-f", &f, "up"], &[]);
+    assert_success(&up, "compose up");
+    let ps_raw = env.run(&["ps"], &[]);
+    let ps0 = String::from_utf8_lossy(&ps_raw.stdout);
+    assert!(
+        ps0.lines().filter(|l| l.starts_with("rst-")).count() == 2,
+        "both VMs present after up: {ps0}"
+    );
+
+    let out = env.run(&["compose", "-f", &f, "restart"], &[]);
+    assert_success(&out, "compose restart");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.matches("перезапускаю").count() == 0, "en locale");
+    assert!(stdout.matches("restarting").count() >= 2, "{stdout}");
+    let ps = env.run(&["ps"], &[]);
+    let ps_out = String::from_utf8_lossy(&ps.stdout);
+    for vm in ["rst-a", "rst-b"] {
+        let row = ps_out
+            .lines()
+            .find(|l| l.starts_with(vm))
+            .unwrap_or_else(|| panic!("{vm} row missing: {ps_out}"));
+        assert!(row.contains("RUNNING"), "{row}");
+    }
+    env.kill_runners();
+}
+
+#[test]
+fn vetu_backend_full_lifecycle() {
+    let env = setup("vetu");
+    let vetu = [
+        ("VMCRATE_BACKEND", "vetu"),
+        ("VMCRATE_VETU_BIN", env.vetu_shim.to_str().unwrap()),
+    ];
+    env.run(&["init"], &vetu);
+    let init_out = env.run(&["init"], &vetu);
+    assert!(
+        out_str(&init_out).contains("vetu 0.3-fake"),
+        "{}",
+        out_str(&init_out)
+    );
+
+    // create with a linux guest — the only kind vetu can run
+    let create = env.run(
+        &[
+            "create",
+            env.vm.as_str(),
+            "--os",
+            "linux",
+            "--image",
+            "ghcr.io/cirruslabs/ubuntu:latest",
+        ],
+        &vetu,
+    );
+    assert_success(&create, "vetu create linux guest");
+    let log = env.calls_log();
+    assert!(
+        log.contains("clone ghcr.io/cirruslabs/ubuntu:latest"),
+        "{log}"
+    );
+
+    // macos guests are refused before any state is created
+    let macos = env.run(&["create", "v-mac", "--os", "macos"], &vetu);
+    assert_fail(&macos, "vetu refuses macos guests");
+    assert!(
+        out_str(&macos).contains("runs Linux guests only"),
+        "{}",
+        out_str(&macos)
+    );
+
+    // mounts: the RECORD is allowed at create, the refusal happens at start
+    // where the run arguments are assembled
+    let dir = env.project("proj", &[]);
+    let mounted_name = "v-m".to_string();
+    let created = env.run(
+        &[
+            "create",
+            &mounted_name,
+            "--os",
+            "linux",
+            "--image",
+            "ghcr.io/cirruslabs/ubuntu:latest",
+            "--mount",
+            &format!("{}:work", dir.display()),
+        ],
+        &vetu,
+    );
+    assert_success(&created, "vetu create records the mount");
+    let started_mounted = env.run(&["start", mounted_name.as_str()], &vetu);
+    assert_fail(&started_mounted, "vetu refuses host mounts at start");
+    assert!(
+        out_str(&started_mounted).contains("does not support host directory mounts"),
+        "{}",
+        out_str(&started_mounted)
+    );
+
+    // start: `vetu run` carries no flags, the cmdline is `vetu run <name>`
+    let started = env.run(&["start", env.vm.as_str()], &vetu);
+    assert_success(&started, "vetu start");
+    let stdout = String::from_utf8_lossy(&started.stdout);
+    assert!(stdout.contains("vetu run"), "{stdout}");
+    assert!(stdout.contains("is running, IP:"), "{stdout}");
+    assert!(
+        !stdout.contains("--no-graphics"),
+        "vetu has no graphics flags"
+    );
+
+    // ps sees the vetu VM via the same state machinery
+    let all = env.run(&["ps"], &vetu);
+    let ps_out = String::from_utf8_lossy(&all.stdout);
+    let row = ps_out
+        .lines()
+        .find(|l| l.starts_with(env.vm.as_str()))
+        .unwrap_or_else(|| panic!("row missing: {ps_out}"));
+    assert!(row.contains("RUNNING"), "{row}");
+
+    // stop and rm through the vetu shim
+    env.run(&["stop", env.vm.as_str()], &vetu);
+    let all = env.run(&["ps"], &vetu);
+    let ps_stopped = String::from_utf8_lossy(&all.stdout).to_string();
+    let row = ps_stopped
+        .lines()
+        .find(|l| l.starts_with(env.vm.as_str()))
+        .unwrap_or_default();
+    assert!(row.contains("stopped"), "{ps_stopped}");
+    let rm = env.run(&["rm", env.vm.as_str(), "-f"], &vetu);
+    assert_success(&rm, "vetu rm");
+    assert!(
+        env.calls_log().contains(&format!("delete {}", env.vm)),
+        "{}",
+        env.calls_log()
+    );
+    env.kill_runners();
+}
+
+#[test]
+fn vetu_restart_gui_is_refused() {
+    let env = setup("vetugui");
+    let vetu = [
+        ("VMCRATE_BACKEND", "vetu"),
+        ("VMCRATE_VETU_BIN", env.vetu_shim.to_str().unwrap()),
+    ];
+    env.run(&["create", env.vm.as_str(), "--os", "linux"], &vetu);
+    env.run(&["start", env.vm.as_str()], &vetu);
+    let out = env.run(&["restart", env.vm.as_str(), "--gui"], &vetu);
+    assert_fail(&out, "vetu refuses the graphics window");
+    assert!(
+        out_str(&out).contains("does not support graphics windows"),
+        "{}",
+        out_str(&out)
+    );
     env.kill_runners();
 }

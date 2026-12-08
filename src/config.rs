@@ -1,26 +1,33 @@
-//! tartctl configuration.
+//! vmcrate configuration.
 //!
 //! Source priority (weakest to strongest):
-//!   defaults → config.toml (~/.config/tartctl/config.toml)
-//!          → config.sh (SANDBOX_CONFIG, otherwise ./config.sh — bash compatibility)
-//!          → SANDBOX_* / TART_BIN environment variables (on top of everything).
+//!   defaults → config.toml (~/.config/vmcrate/config.toml)
+//!          → VMCRATE_* environment variables (on top of everything).
 //!
-//! config.sh keys match sandbox.sh 1:1; the new format is snake_case TOML.
+//! Config keys are UPPER_SNAKE internally (TOML is snake_case, flattened one
+//! level: `[image] linux = …` → IMAGE_LINUX); environment variables carry the
+//! `VMCRATE_` prefix (VMCRATE_BACKEND, VMCRATE_STATE_DIR, VMCRATE_LOCALE, …).
+//! The state dir is `~/.vmcrate` (overridable via VMCRATE_STATE_DIR).
 
+use crate::backends::BackendKind;
+use crate::i18n::Locale;
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-/// Default secret glob patterns (same as sandbox.sh, whitespace separated).
+/// Default secret glob patterns (whitespace separated).
 pub const DEFAULT_SECRET_PATTERNS: &str = ".ssh .aws .gnupg .kube .docker .netrc .npmrc .pypirc \
     .env .env.* .git-credentials .pgpass id_rsa* id_ed25519* id_ecdsa* *.pem *.p12 *.pfx *.ppk \
     *.keystore *.jks *.ovpn credentials* secrets*";
 
-/// Default values — verbatim from sandbox.sh.
+/// Default values.
 const DEF_TART_BIN: &str = "tart";
+const DEF_VETU_BIN: &str = "vetu";
 const DEF_VM_NAME_PREFIX: &str = "sandbox-";
 const DEF_IMAGE: &str = "ghcr.io/cirruslabs/macos-tahoe-base:latest";
+/// Catalog default for Linux guests (cirruslabs/linux-image-templates).
+const DEF_LINUX_IMAGE: &str = "ghcr.io/cirruslabs/ubuntu:latest";
 const DEF_OS: &str = "macos";
 const DEF_SSH_USER: &str = "admin";
 const DEF_SSH_PASSWORD: &str = "admin";
@@ -40,8 +47,18 @@ pub enum SecretPolicy {
 #[derive(Debug, Clone)]
 pub struct Config {
     pub tart_bin: String,
+    /// The vetu backend binary (VETU_BIN; only meaningful with BACKEND=vetu).
+    pub vetu_bin: String,
+    /// Which hypervisor backend drives the VMs (BACKEND). Reserved kinds
+    /// (`avf`, `qemu`) parse fine and fail closed at the first API call.
+    pub backend: BackendKind,
+    /// Interface language for user-facing output (LOCALE; VMCRATE_LOCALE).
+    pub locale: Locale,
     pub vm_name_prefix: String,
-    pub default_image: String,
+    /// Per-guest default images (IMAGE_MACOS / IMAGE_LINUX); macos follows
+    /// the legacy DEFAULT_IMAGE key when unset, so old configs keep working.
+    pub image_macos: String,
+    pub image_linux: String,
     pub default_os: String,
     pub default_ssh_user: String,
     pub default_ssh_password: String,
@@ -61,13 +78,23 @@ pub struct Config {
 }
 
 impl Config {
-    /// norm_name: add the prefix unless the user already typed it.
-    pub fn norm_name(&self, raw: &str) -> String {
-        norm_name(&self.vm_name_prefix, raw)
+    /// normalize_name: add the prefix unless the user already typed it.
+    pub fn normalize_name(&self, raw: &str) -> String {
+        normalize_name(&self.vm_name_prefix, raw)
+    }
+
+    /// The default image for a guest OS — `create` uses it when --image is absent.
+    pub fn image_for(&self, guest: crate::platform::GuestOs) -> &str {
+        match guest {
+            crate::platform::GuestOs::Linux => &self.image_linux,
+            crate::platform::GuestOs::Macos | crate::platform::GuestOs::Windows => {
+                &self.image_macos
+            }
+        }
     }
 }
 
-pub fn norm_name(prefix: &str, raw: &str) -> String {
+pub fn normalize_name(prefix: &str, raw: &str) -> String {
     if raw.starts_with(prefix) {
         raw.to_string()
     } else {
@@ -92,8 +119,13 @@ pub fn split_patterns(raw: &str) -> Vec<String> {
 #[derive(Default)]
 struct RawConfig {
     tart_bin: Option<String>,
+    vetu_bin: Option<String>,
+    backend: Option<String>,
+    locale: Option<String>,
     vm_name_prefix: Option<String>,
     default_image: Option<String>,
+    image_macos: Option<String>,
+    image_linux: Option<String>,
     default_os: Option<String>,
     default_ssh_user: Option<String>,
     default_ssh_password: Option<String>,
@@ -113,8 +145,13 @@ impl RawConfig {
     fn set_by_key(&mut self, key: &str, val: String) {
         match key {
             "TART_BIN" => self.tart_bin = Some(val),
+            "VETU_BIN" => self.vetu_bin = Some(val),
+            "BACKEND" => self.backend = Some(val),
+            "LOCALE" => self.locale = Some(val),
             "VM_NAME_PREFIX" => self.vm_name_prefix = Some(val),
             "DEFAULT_IMAGE" => self.default_image = Some(val),
+            "IMAGE_MACOS" => self.image_macos = Some(val),
+            "IMAGE_LINUX" => self.image_linux = Some(val),
             "DEFAULT_OS" => self.default_os = Some(val),
             "DEFAULT_SSH_USER" => self.default_ssh_user = Some(val),
             "DEFAULT_SSH_PASSWORD" => self.default_ssh_password = Some(val),
@@ -127,7 +164,7 @@ impl RawConfig {
             "SECRET_POLICY" => self.secret_policy = Some(val),
             "SECRET_SCAN_DEPTH" => self.secret_scan_depth = Some(val),
             "SSH_CONFIG_SYNC" => self.ssh_config_sync = Some(val),
-            "SANDBOX_STATE_DIR" => self.state_dir = Some(val),
+            "STATE_DIR" => self.state_dir = Some(val),
             _ => {}
         }
     }
@@ -143,8 +180,12 @@ impl RawConfig {
     fn apply_env(&mut self, getenv: &dyn Fn(&str) -> Option<String>) {
         const KEYS: &[&str] = &[
             "TART_BIN",
+            "VETU_BIN",
+            "BACKEND",
             "VM_NAME_PREFIX",
             "DEFAULT_IMAGE",
+            "IMAGE_MACOS",
+            "IMAGE_LINUX",
             "DEFAULT_OS",
             "DEFAULT_SSH_USER",
             "DEFAULT_SSH_PASSWORD",
@@ -157,10 +198,12 @@ impl RawConfig {
             "SECRET_POLICY",
             "SECRET_SCAN_DEPTH",
             "SSH_CONFIG_SYNC",
-            "SANDBOX_STATE_DIR",
+            "STATE_DIR",
+            "LOCALE",
         ];
         for k in KEYS {
-            if let Some(v) = getenv(k) {
+            // every config knob is addressable as VMCRATE_<KEY>
+            if let Some(v) = getenv(&format!("VMCRATE_{k}")) {
                 self.set_by_key(k, v);
             }
         }
@@ -174,6 +217,21 @@ impl RawConfig {
             "deny" => SecretPolicy::Deny,
             "warn" => SecretPolicy::Warn,
             other => bail!("SECRET_POLICY='{other}': must be deny|warn"),
+        };
+        // Reserved kinds parse fine here and fail closed at the first backend
+        // call (the same pattern as the reserved `windows` guest OS).
+        let backend = match self.backend.as_deref() {
+            None => crate::backends::default_backend(),
+            Some(s) => BackendKind::parse(s).ok_or_else(|| {
+                anyhow::anyhow!("BACKEND='{s}': must be tart (reserved: avf, qemu, vetu)")
+            })?,
+        };
+        // unset → the system LANG decides (ru* → Russian, else English)
+        let locale = match self.locale.as_deref() {
+            None => Locale::from_lang(std::env::var("LANG").ok().as_deref()),
+            Some(s) => {
+                Locale::parse(s).ok_or_else(|| anyhow::anyhow!("LOCALE='{s}': must be en or ru"))?
+            }
         };
         let ip_wait_str = self
             .ip_wait_seconds
@@ -198,10 +256,15 @@ impl RawConfig {
             "no" | "false" | "0" => false,
             other => bail!("SSH_CONFIG_SYNC='{other}': must be yes|no"),
         };
+        let default_image = v(&self.default_image, DEF_IMAGE);
         Ok(Config {
             tart_bin: v(&self.tart_bin, DEF_TART_BIN),
+            vetu_bin: v(&self.vetu_bin, DEF_VETU_BIN),
+            backend,
+            locale,
             vm_name_prefix: v(&self.vm_name_prefix, DEF_VM_NAME_PREFIX),
-            default_image: v(&self.default_image, DEF_IMAGE),
+            image_macos: v(&self.image_macos, &default_image),
+            image_linux: v(&self.image_linux, DEF_LINUX_IMAGE),
             default_os: v(&self.default_os, DEF_OS),
             default_ssh_user: v(&self.default_ssh_user, DEF_SSH_USER),
             default_ssh_password: v(&self.default_ssh_password, DEF_SSH_PASSWORD),
@@ -215,91 +278,55 @@ impl RawConfig {
             secret_policy: policy,
             secret_scan_depth: depth,
             ssh_config_sync,
-            state_dir: PathBuf::from(v(&self.state_dir, &format!("{home}/.tart-sandbox"))),
+            state_dir: PathBuf::from(v(&self.state_dir, &format!("{home}/.vmcrate"))),
         })
     }
 }
 
-/// Config loading: SANDBOX_CONFIG (sh) → config.toml → ./config.sh → defaults → env.
+/// Config loading: config.toml → VMCRATE_* environment → defaults.
 pub fn load() -> Result<Config> {
     let getenv = |k: &str| env::var(k).ok().filter(|v| !v.is_empty());
     let home = crate::platform::home_dir().to_string_lossy().to_string();
     let mut raw = RawConfig::default();
 
-    if let Some(p) = getenv("SANDBOX_CONFIG") {
-        let src =
-            fs::read_to_string(&p).with_context(|| format!("cannot read SANDBOX_CONFIG={p}"))?;
-        raw.apply_map(&parse_sh(&src, &home));
-    } else {
-        let mut applied = false;
-        let toml_path = Path::new(&home).join(".config/tartctl/config.toml");
-        if toml_path.is_file() {
-            raw.apply_map(&read_toml(&toml_path)?);
-            applied = true;
-        }
-        // Bash compatibility: config.sh in the current directory.
-        if !applied && Path::new("config.sh").is_file() {
-            let src = fs::read_to_string("config.sh").context("cannot read config.sh")?;
-            raw.apply_map(&parse_sh(&src, &home));
-        }
+    let toml_path = Path::new(&home).join(".config/vmcrate/config.toml");
+    if toml_path.is_file() {
+        raw.apply_map(&read_toml(&toml_path)?);
     }
 
     raw.apply_env(&getenv);
     raw.resolve()
 }
 
-/// config.sh parser: KEY="value" / KEY=value / KEY='value' lines, $HOME is expanded.
-pub fn parse_sh(src: &str, home: &str) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    for line in src.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((k, v)) = line.split_once('=') else {
-            continue;
-        };
-        let k = k.trim();
-        if k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            continue;
-        }
-        out.insert(k.to_string(), expand_home(&unquote(v.trim()), home));
-    }
-    out
-}
-
-/// Strip the outer quotes ("..." or '...'); anything after the closing quote is ignored.
-fn unquote(v: &str) -> String {
-    let b = v.as_bytes();
-    if !b.is_empty() && (b[0] == b'"' || b[0] == b'\'') {
-        let q = b[0] as char;
-        if let Some(end) = v[1..].find(q) {
-            return v[1..1 + end].to_string();
-        }
-    }
-    v.to_string()
-}
-
-/// Minimal config.sh variable expansion: $HOME and ${HOME}.
-fn expand_home(v: &str, home: &str) -> String {
-    v.replace("${HOME}", home).replace("$HOME", home)
-}
-
 fn read_toml(p: &Path) -> Result<BTreeMap<String, String>> {
     let src = fs::read_to_string(p).with_context(|| format!("cannot read {}", p.display()))?;
     let doc: BTreeMap<String, toml::Value> =
         toml::from_str(&src).with_context(|| format!("invalid TOML: {}", p.display()))?;
+    Ok(toml_to_map(doc))
+}
+
+/// Top-level scalars and one-level tables: `[image] linux = …` → IMAGE_LINUX.
+fn toml_to_map(doc: BTreeMap<String, toml::Value>) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for (k, val) in doc {
-        let mut key = k.to_uppercase();
-        if key == "STATE_DIR" {
-            key = "SANDBOX_STATE_DIR".to_string();
-        }
-        if let Some(s) = value_to_string(val) {
-            out.insert(key, s);
+        let key = k.to_uppercase();
+        match val {
+            // one-level nested tables flatten into UPPER_SNAKE keys
+            toml::Value::Table(t) => {
+                for (sk, sv) in t {
+                    if let Some(s) = value_to_string(sv) {
+                        out.insert(format!("{key}_{sk}").to_uppercase(), s);
+                    }
+                }
+            }
+            _ => {
+                if let Some(s) = value_to_string(val) {
+                    out.insert(key, s);
+                }
+            }
         }
     }
-    Ok(out)
+    out
 }
 
 fn value_to_string(v: toml::Value) -> Option<String> {
@@ -326,35 +353,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_sh_quotes_and_home() {
-        let src = r#"
-# a comment
-DEFAULT_IMAGE="ghcr.io/x/y:latest"
-VM_NAME_PREFIX='sb-'
-DEFAULT_CPU=6
-ALLOWED_MOUNT_ROOTS="$HOME/Dev:/opt/work"   # a trailing comment
-SECRET_POLICY="warn"
-"#;
-        let m = parse_sh(src, "/Users/u");
-        assert_eq!(m["DEFAULT_IMAGE"], "ghcr.io/x/y:latest");
-        assert_eq!(m["VM_NAME_PREFIX"], "sb-");
-        assert_eq!(m["DEFAULT_CPU"], "6");
-        assert_eq!(m["ALLOWED_MOUNT_ROOTS"], "/Users/u/Dev:/opt/work");
-        assert_eq!(m["SECRET_POLICY"], "warn");
-    }
-
-    #[test]
     fn defaults_and_env_precedence() {
         let mut raw = RawConfig::default();
         raw.set_by_key("ALLOWED_MOUNT_ROOTS", "/Users/u/Dev".to_string()); // as if it came from config.toml
-        let getenv = |k: &str| (k == "ALLOWED_MOUNT_ROOTS").then(|| "/data".to_string());
+        // environment variables carry the VMCRATE_ prefix — bare names are ignored
+        let getenv = |k: &str| (k == "VMCRATE_ALLOWED_MOUNT_ROOTS").then(|| "/data".to_string());
         raw.apply_env(&getenv); // env wins over everything
         let cfg = raw.resolve().unwrap();
         assert_eq!(cfg.allowed_mount_roots_raw, "/data");
         assert_eq!(cfg.tart_bin, "tart");
         assert_eq!(cfg.vm_name_prefix, "sandbox-");
         assert_eq!(
-            cfg.default_image,
+            cfg.image_macos,
             "ghcr.io/cirruslabs/macos-tahoe-base:latest"
         );
         assert_eq!(cfg.secret_policy, SecretPolicy::Deny);
@@ -363,9 +373,9 @@ SECRET_POLICY="warn"
     }
 
     #[test]
-    fn norm_name_and_roots() {
-        assert_eq!(norm_name("sandbox-", "dev"), "sandbox-dev");
-        assert_eq!(norm_name("sandbox-", "sandbox-dev"), "sandbox-dev");
+    fn normalize_name_and_roots() {
+        assert_eq!(normalize_name("sandbox-", "dev"), "sandbox-dev");
+        assert_eq!(normalize_name("sandbox-", "sandbox-dev"), "sandbox-dev");
         assert_eq!(split_roots("/a:/b:").len(), 2);
         assert_eq!(split_patterns(".env *.pem id_rsa*").len(), 3);
     }
@@ -375,6 +385,53 @@ SECRET_POLICY="warn"
         let mut raw = RawConfig::default();
         raw.set_by_key("SECRET_POLICY", "whatever".to_string());
         assert!(raw.resolve().is_err());
+    }
+
+    #[test]
+    fn backend_key_parses_and_fails_closed() {
+        let mut raw = RawConfig::default();
+        raw.set_by_key("BACKEND", "tart".to_string());
+        assert_eq!(
+            raw.resolve().unwrap().backend,
+            crate::backends::BackendKind::Tart
+        );
+
+        // reserved kinds parse — they fail closed at the first backend call
+        let mut raw = RawConfig::default();
+        raw.set_by_key("BACKEND", "avf".to_string());
+        assert_eq!(
+            raw.resolve().unwrap().backend,
+            crate::backends::BackendKind::Avf
+        );
+
+        // unknown values are rejected by the config layer itself
+        let mut raw = RawConfig::default();
+        raw.set_by_key("BACKEND", "virtualbox".to_string());
+        let err = raw.resolve().unwrap_err().to_string();
+        assert!(err.contains("BACKEND='virtualbox'"), "{err}");
+    }
+
+    #[test]
+    fn locale_key_parses_and_fails_closed() {
+        let mut raw = RawConfig::default();
+        raw.set_by_key("LOCALE", "ru".to_string());
+        assert_eq!(raw.resolve().unwrap().locale, crate::i18n::Locale::Ru);
+
+        let mut raw = RawConfig::default();
+        raw.set_by_key("LOCALE", "de".to_string());
+        let err = raw.resolve().unwrap_err().to_string();
+        assert!(err.contains("LOCALE='de'"), "{err}");
+
+        // unset → the system LANG decides; always a valid locale, no panic
+        let _ = RawConfig::default().resolve().unwrap().locale;
+    }
+
+    #[test]
+    fn env_keys_carry_the_vmcrate_prefix() {
+        let mut raw = RawConfig::default();
+        let getenv = |k: &str| (k == "VMCRATE_TART_BIN").then(|| "/opt/tart".to_string());
+        raw.apply_env(&getenv);
+        assert_eq!(raw.resolve().unwrap().tart_bin, "/opt/tart");
     }
 
     #[test]
@@ -401,7 +458,7 @@ SECRET_POLICY="warn"
         .unwrap();
         let m = read_toml(&f).unwrap();
         assert_eq!(m["SSH_CONFIG_SYNC"], "false");
-        assert_eq!(m["SANDBOX_STATE_DIR"], "/s");
+        assert_eq!(m["STATE_DIR"], "/s");
         assert_eq!(m["IP_WAIT_SECONDS"], "5");
     }
 
@@ -416,5 +473,51 @@ SECRET_POLICY="warn"
         let mut raw = RawConfig::default();
         raw.set_by_key("SSH_CONFIG_SYNC", "true".to_string());
         assert!(raw.resolve().unwrap().ssh_config_sync);
+    }
+
+    #[test]
+    fn per_os_image_defaults_and_env_override() {
+        let mut raw = RawConfig::default();
+        let getenv =
+            |k: &str| (k == "VMCRATE_IMAGE_LINUX").then(|| "ghcr.io/x/debian:12".to_string());
+        raw.apply_env(&getenv);
+        let cfg = raw.resolve().unwrap();
+        // macos follows the classic DEFAULT_IMAGE, linux has its own default
+        assert_eq!(
+            cfg.image_macos,
+            "ghcr.io/cirruslabs/macos-tahoe-base:latest"
+        );
+        assert_eq!(cfg.image_linux, "ghcr.io/x/debian:12");
+        assert_eq!(
+            cfg.image_for(crate::platform::GuestOs::Linux),
+            "ghcr.io/x/debian:12"
+        );
+        assert_eq!(
+            cfg.image_for(crate::platform::GuestOs::Macos),
+            "ghcr.io/cirruslabs/macos-tahoe-base:latest"
+        );
+    }
+
+    #[test]
+    fn image_macos_env_override_wins_over_default_image() {
+        let mut raw = RawConfig::default();
+        let getenv = |k: &str| {
+            (k == "VMCRATE_IMAGE_MACOS").then(|| "ghcr.io/x/macos-sonoma:latest".to_string())
+        };
+        raw.apply_env(&getenv);
+        let cfg = raw.resolve().unwrap();
+        assert_eq!(cfg.image_macos, "ghcr.io/x/macos-sonoma:latest");
+        // IMAGE_LINUX is untouched
+        assert_eq!(cfg.image_linux, "ghcr.io/cirruslabs/ubuntu:latest");
+    }
+
+    #[test]
+    fn toml_image_table_flattens() {
+        // state_dir is top-level; linux lives inside the [image] table
+        let src = "state_dir = \"/s\"\n\n[image]\nlinux = \"ghcr.io/x/ubuntu:24.04\"\n";
+        let doc: BTreeMap<String, toml::Value> = toml::from_str(src).unwrap();
+        let m = toml_to_map(doc);
+        assert_eq!(m["IMAGE_LINUX"], "ghcr.io/x/ubuntu:24.04");
+        assert_eq!(m["STATE_DIR"], "/s");
     }
 }

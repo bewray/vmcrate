@@ -1,50 +1,64 @@
-//! `stop` / `destroy` — stopping a VM and deleting it with its metadata.
+//! `stop` / `rm` — stopping a VM and removing it with its metadata.
 
+use crate::api;
 use crate::ctx::Ctx;
-use crate::tart;
+use crate::i18n;
+use crate::logging;
 use crate::ui;
 use anyhow::{Result, bail};
 use std::fs;
 use std::io::Write;
 
 pub fn stop(ctx: &Ctx, raw_name: &str) -> Result<i32> {
-    let name = ctx.norm_name(raw_name);
-    tart::require_tart(&ctx.cfg)?;
-    ui::info(format!("stopping {name}..."));
-    tart::stop_quiet(&ctx.cfg, &name);
-    ctx.state.remove_pid(&name);
-    ui::info("stopped");
+    stop_named(ctx, &ctx.normalize_name(raw_name)?)
+}
+
+/// Variant for callers that already hold the full VM name (compose).
+pub fn stop_named(ctx: &Ctx, name: &str) -> Result<i32> {
+    api::require_backend(&ctx.cfg)?;
+    ui::info(i18n::t_params("stop.starting", &[("name", name)]));
+    api::stop_quiet(&ctx.cfg, name);
+    ctx.state.remove_pid(name);
+    logging::audit("vm_stopped", name, "");
+    ui::info(i18n::t("stop.done"));
     Ok(0)
 }
 
 /// A quiet internal stop (used by the gui/headless restarts).
 pub fn stop_quiet(ctx: &Ctx, name: &str) -> Result<()> {
-    tart::require_tart(&ctx.cfg)?;
-    tart::stop_quiet(&ctx.cfg, name);
+    api::require_backend(&ctx.cfg)?;
+    api::stop_quiet(&ctx.cfg, name);
     ctx.state.remove_pid(name);
     Ok(())
 }
 
-pub fn destroy(ctx: &Ctx, raw_name: Option<String>, force: bool) -> Result<i32> {
+pub fn rm(ctx: &Ctx, raw_name: Option<String>, force: bool) -> Result<i32> {
     let Some(raw) = raw_name else {
         bail!("provide a VM name");
     };
-    let name = ctx.norm_name(&raw);
-    tart::require_tart(&ctx.cfg)?;
+    rm_named(ctx, &ctx.normalize_name(&raw)?, force)
+}
+
+/// Variant for callers that already hold the full VM name (compose).
+pub fn rm_named(ctx: &Ctx, name: &str, force: bool) -> Result<i32> {
+    let name = name.to_string();
+    api::require_backend(&ctx.cfg)?;
     if !force {
-        print!("Delete the VM {name} along with its disk? [y/N] ");
+        print!("{}", i18n::t_params("rm.confirm", &[("name", &name)]));
         std::io::stdout().flush()?;
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer)?;
-        // the bash check: [[ "$answer" =~ ^[Yy]$ ]]
+        // accept only an explicit y/Y — anything else keeps the VM
         let a = answer.trim_end_matches(['\r', '\n']);
         if a != "y" && a != "Y" {
-            ui::info("cancelled");
+            ui::info(i18n::t("rm.cancelled"));
             return Ok(0);
         }
     }
-    tart::stop_quiet(&ctx.cfg, &name);
-    tart::delete_quiet(&ctx.cfg, &name);
+    api::stop_quiet(&ctx.cfg, &name);
+    api::delete_quiet(&ctx.cfg, &name);
+    // delete_quiet swallows failures — verify the removal before auditing it
+    let gone = !api::vm_exists(&ctx.cfg, &name)?;
     let _ = fs::remove_file(ctx.state.conf_file(&name));
     let _ = fs::remove_file(ctx.state.mounts_file(&name));
     ctx.state.remove_pid(&name);
@@ -53,8 +67,21 @@ pub fn destroy(ctx: &Ctx, raw_name: Option<String>, force: bool) -> Result<i32> 
     if ctx.cfg.ssh_config_sync
         && let Err(e) = crate::sshconfig::rebuild(&ctx.state)
     {
-        ui::warn(format!("cannot update ~/.ssh/config: {e:#}"));
+        ui::warn(i18n::t_params(
+            "ssh_config.warn",
+            &[("error", &format!("{e:#}"))],
+        ));
     }
-    ui::info(format!("VM '{name}' deleted"));
+    if gone {
+        logging::audit("vm_removed", &name, "");
+        ui::info(i18n::t_params("rm.done", &[("name", &name)]));
+    } else {
+        logging::audit(
+            "vm_remove_failed",
+            &name,
+            "tart delete did not remove the VM",
+        );
+        bail!("tart delete failed for '{name}' — the metadata was cleaned, check tart list");
+    }
     Ok(0)
 }

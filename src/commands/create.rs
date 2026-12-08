@@ -1,8 +1,9 @@
 //! `create` — clone the base image into a new VM + initial mounts.
 
+use crate::api;
 use crate::ctx::Ctx;
+use crate::i18n;
 use crate::security;
-use crate::tart;
 use crate::ui;
 use anyhow::{Result, bail};
 use std::collections::BTreeMap;
@@ -11,6 +12,9 @@ use std::path::Path;
 #[derive(Default)]
 pub struct CreateOpts {
     pub name: Option<String>,
+    /// The name is already final (compose projects carry their own prefix) —
+    /// skip the global prefix normalisation.
+    pub exact_name: bool,
     pub image: Option<String>,
     pub os: Option<String>,
     pub user: Option<String>,
@@ -22,56 +26,82 @@ pub struct CreateOpts {
     pub mounts: Vec<String>,
 }
 
-/// A mount spec after parsing "PATH[:ALIAS][:ro][:sanitize]".
-struct MountSpec {
-    host: String,
-    alias: String,
-    flags: String,
-}
 pub fn run(ctx: &Ctx, o: CreateOpts) -> Result<i32> {
     let cfg = &ctx.cfg;
     let Some(name) = o.name else {
-        bail!("provide a name: tartctl create <name>");
+        bail!("provide a name: vmcrate create <name>");
     };
-    let name = ctx.norm_name(&name);
-    let image = o.image.unwrap_or_else(|| cfg.default_image.clone());
-    let os = o.os.unwrap_or_else(|| cfg.default_os.clone());
+    let name = if o.exact_name {
+        security::check_vm_name(&name)?;
+        name
+    } else {
+        ctx.normalize_name(&name)?
+    };
+    let os_raw = o.os.unwrap_or_else(|| cfg.default_os.clone());
     let user = o.user.unwrap_or_else(|| cfg.default_ssh_user.clone());
     let pass = o.pass.unwrap_or_else(|| cfg.default_ssh_password.clone());
     let cpu = o.cpu.unwrap_or_else(|| cfg.default_cpu.clone());
     let mem = o.memory.unwrap_or_else(|| cfg.default_memory_mb.clone());
     let disk = o.disk.unwrap_or_else(|| cfg.default_disk_gb.clone());
+    // fail closed on the values that travel further: the user lands in ssh
+    // targets and the expect script, conf values must stay single-line
+    // KEY=value entries (the name itself was validated above)
+    security::check_ssh_user(&user)?;
+    security::check_conf_value("SSH_PASSWORD", &pass)?;
     validate_disk_gb(&disk)?;
-    let guest = crate::platform::validate_guest_os(&os)?;
+    let guest = crate::platform::validate_guest_os(&os_raw)?;
     let os = guest.as_conf().to_string();
+    // the backend capability gate comes before any state is created
+    api::guest_supported(&ctx.cfg, guest)?;
+    // No --image: take the per-OS default, so `--os linux` no longer clones
+    // the macOS image (the old independent-defaults bug).
+    let image = match o.image {
+        Some(img) => {
+            if let Some(hint) = image_family_hint(&img)
+                && hint != guest
+            {
+                ui::warn(format!(
+                    "image '{img}' does not look like a {os} image — continuing anyway"
+                ));
+            }
+            img
+        }
+        None => cfg.image_for(guest).to_string(),
+    };
+    // the image is stored as a conf value — same single-line rule
+    security::check_conf_value("BASE_IMAGE", &image)?;
     if o.rosetta && !guest.supports_rosetta() {
-        ui::warn("--rosetta only makes sense for Linux guests (--os linux) — the flag is ignored");
+        ui::warn(i18n::t("create.rosetta_warn"));
     }
-    tart::require_tart(cfg)?;
+    api::require_backend(cfg)?;
 
     // parse and validate mounts BEFORE cloning — never leave a half-dead VM
-    let specs = parse_mount_specs(&o.mounts)?;
+    let specs = crate::mounts::parse_mount_specs(&o.mounts)?;
+    crate::mounts::check_alias_collisions(&specs)?;
     for s in &specs {
         security::check_mount(&ctx.cfg, Path::new(&s.host), &s.flags)?;
     }
 
     // an OCI reference missing locally gets pulled (registry images are compressed)
-    if image.contains(':') && !tart::vm_exists(cfg, &image)? {
-        ui::info(format!(
-            "pulling the base image {image} (the first pull may take a while)..."
-        ));
-        tart::pull(cfg, &image)?;
+    if image.contains(':') && !api::vm_exists(cfg, &image)? {
+        ui::info(i18n::t_params("create.pulling", &[("image", &image)]));
+        api::pull(cfg, &image)?;
     }
 
-    if tart::vm_exists(cfg, &name)? {
-        bail!("VM '{name}' already exists (see tart list)");
+    if api::vm_exists(cfg, &name)? {
+        bail!(i18n::t_params("create.vm_exists", &[("name", &name)]));
     }
-    tart::clone(cfg, &image, &name)?;
+    api::clone(cfg, &image, &name)?;
 
     // the new VM disk size (tart only grows disks — shrinking is reported as a warn)
-    if let Err(e) = tart::set_disk_size(cfg, &name, &disk) {
-        ui::warn(format!(
-            "cannot set the disk size to {disk}GB for '{name}': {e:#} — the VM keeps the base image size"
+    if let Err(e) = api::set_disk_size(cfg, &name, &disk) {
+        ui::warn(i18n::t_params(
+            "create.disk_warn",
+            &[
+                ("disk", &disk),
+                ("name", &name),
+                ("error", &format!("{e:#}")),
+            ],
         ));
     }
 
@@ -88,7 +118,7 @@ pub fn run(ctx: &Ctx, o: CreateOpts) -> Result<i32> {
     }
     kv.insert("CREATED".to_string(), created_timestamp());
     ctx.state.write_conf(&name, &kv)?;
-    // create the empty mounts file (bash: : >"$(mounts_file)")
+    // create the empty mounts file
     std::fs::write(ctx.state.mounts_file(&name), "")?;
 
     for s in &specs {
@@ -102,45 +132,45 @@ pub fn run(ctx: &Ctx, o: CreateOpts) -> Result<i32> {
         )?;
     }
 
-    ui::info(format!(
-        "VM '{name}' created from '{image}' (os={os}, cpu={cpu}, mem={mem}MB, disk={disk}GB)"
+    ui::info(i18n::t_params(
+        "create.done",
+        &[
+            ("name", &name),
+            ("image", &image),
+            ("os", &os),
+            ("cpu", &cpu),
+            ("mem", &mem),
+            ("disk", &disk),
+        ],
     ));
-    ui::info(format!(
-        "next: tartctl up {name}   # add mounts with: tartctl mount {name} add <folder>"
-    ));
+    ui::info(i18n::t_params("create.next_hint", &[("name", &name)]));
     Ok(0)
 }
 
-/// Parse the repeatable `--mount PATH[:ALIAS][:ro][:sanitize]` option.
-fn parse_mount_specs(specs: &[String]) -> Result<Vec<MountSpec>> {
-    let mut out = Vec::new();
-    for spec in specs {
-        if spec.is_empty() {
-            continue;
-        }
-        let mut parts: Vec<&str> = spec.split(':').collect();
-        let mut flag_tokens: Vec<&str> = Vec::new();
-        while matches!(parts.last(), Some(&"ro") | Some(&"sanitize")) {
-            flag_tokens.insert(0, parts.pop().unwrap());
-        }
-        let flags = flag_tokens.join(",");
-        let (host, alias) = match parts.len() {
-            1 => (parts[0], ""),
-            2 => (parts[0], parts[1]),
-            _ => bail!(
-                "mount '{spec}': ':' in the path is not supported (format: PATH[:ALIAS][:ro][:sanitize])"
-            ),
-        };
-        if !Path::new(host).is_dir() {
-            bail!("mount '{host}': the path does not exist or is not a directory");
-        }
-        out.push(MountSpec {
-            host: host.to_string(),
-            alias: alias.to_string(),
-            flags,
-        });
+/// Best-effort guest-family hint from the image name (cirruslabs-style tags).
+/// Unrecognised names return None — no mismatch warning is printed for those.
+fn image_family_hint(image: &str) -> Option<crate::platform::GuestOs> {
+    let lower = image.to_lowercase();
+    const MACOS_MARKERS: &[&str] = &["macos", "sequoia", "tahoe", "sonoma", "ventura", "monterey"];
+    const LINUX_MARKERS: &[&str] = &[
+        "ubuntu",
+        "debian",
+        "fedora",
+        "arch",
+        "almalinux",
+        "rocky",
+        "gentoo",
+        "nixos",
+        "opensuse",
+        "kali",
+    ];
+    if MACOS_MARKERS.iter().any(|m| lower.contains(m)) {
+        Some(crate::platform::GuestOs::Macos)
+    } else if LINUX_MARKERS.iter().any(|m| lower.contains(m)) {
+        Some(crate::platform::GuestOs::Linux)
+    } else {
+        None
     }
-    Ok(out)
 }
 
 /// --disk: an integer number of GB (for `tart set --disk-size`).
@@ -159,11 +189,12 @@ fn created_timestamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mounts::parse_mount_specs;
 
     #[test]
     fn mount_spec_parsing() {
         // the paths must exist — create temporary ones
-        let dir = std::env::temp_dir().join(format!("tartctl-spec-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("vmcrate-spec-{}", std::process::id()));
         for n in ["a", "b", "c", "d", "e"] {
             std::fs::create_dir_all(dir.join(n)).unwrap();
         }
@@ -195,7 +226,7 @@ mod tests {
 
     #[test]
     fn mount_spec_sanitize_flag() {
-        let dir = std::env::temp_dir().join(format!("tartctl-spec2-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("vmcrate-spec2-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("s");
         std::fs::create_dir_all(&p).unwrap();
@@ -234,5 +265,24 @@ mod tests {
         assert_eq!(&s[4..5], "-");
         assert_eq!(&s[10..11], " ");
         assert_eq!(&s[13..14], ":");
+    }
+
+    #[test]
+    fn image_family_hint_recognises_known_families() {
+        use crate::platform::GuestOs;
+        assert_eq!(
+            image_family_hint("ghcr.io/cirruslabs/macos-tahoe-base:latest"),
+            Some(GuestOs::Macos)
+        );
+        assert_eq!(
+            image_family_hint("ghcr.io/cirruslabs/ubuntu:latest"),
+            Some(GuestOs::Linux)
+        );
+        assert_eq!(
+            image_family_hint("ghcr.io/cirruslabs/debian:12"),
+            Some(GuestOs::Linux)
+        );
+        // unknown families stay silent — no false mismatch warnings
+        assert_eq!(image_family_hint("registry.local/custom-vm:v2"), None);
     }
 }

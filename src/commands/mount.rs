@@ -3,68 +3,116 @@
 use crate::cli::MountAction;
 use crate::ctx::Ctx;
 use crate::ui;
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 
 pub fn run(ctx: &Ctx, raw_name: &str, action: Option<MountAction>) -> Result<i32> {
-    let name = ctx.norm_name(raw_name);
+    let name = ctx.normalize_name(raw_name)?;
     ctx.state.require_vm(&name)?;
     match action.unwrap_or(MountAction::List) {
         MountAction::Add {
             host,
             alias,
+            extra_paths,
             ro,
             force,
             sanitize,
         } => {
-            let mut flags = Vec::new();
-            if ro {
-                flags.push("ro");
+            // The legacy positional form (`add PATH [ALIAS]`) and the
+            // repeatable `--path PATH[:ALIAS][:flags]` produce the same list.
+            let mut specs_src: Vec<String> = Vec::new();
+            if let Some(h) = &host {
+                let mut s = h.clone();
+                if let Some(a) = alias.as_deref().filter(|a| !a.is_empty()) {
+                    s.push(':');
+                    s.push_str(a);
+                }
+                specs_src.push(s);
             }
-            if force {
-                flags.push("force");
+            specs_src.extend(extra_paths.iter().cloned());
+            if specs_src.is_empty() {
+                bail!(
+                    "provide a path: vmcrate mount {name} add <folder> [--path PATH[:ALIAS][:flags]]..."
+                );
             }
-            if sanitize {
-                flags.push("sanitize");
+            let mut specs = crate::mounts::parse_mount_specs(&specs_src)?;
+            // CLI flags apply to every path of the call unless it carries its own
+            let cli_flags: Vec<&str> = [
+                ro.then_some("ro"),
+                force.then_some("force"),
+                sanitize.then_some("sanitize"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            for s in &mut specs {
+                for f in &cli_flags {
+                    if !s.flags.split(',').any(|g| g == *f) {
+                        if s.flags.is_empty() {
+                            s.flags = (*f).to_string();
+                        } else {
+                            s.flags.push(',');
+                            s.flags.push_str(f);
+                        }
+                    }
+                }
             }
-            let m = crate::mounts::add_mount(
-                &ctx.cfg,
-                &ctx.state,
-                &name,
-                &host,
-                alias.as_deref(),
-                &flags.join(","),
-            )?;
-            if sanitize {
-                // build the copy right away — rsync errors surface before the VM starts
+            crate::mounts::check_alias_collisions(&specs)?;
+            let mut added = Vec::new();
+            for s in &specs {
+                added.push(crate::mounts::add_mount(
+                    &ctx.cfg,
+                    &ctx.state,
+                    &name,
+                    &s.host,
+                    Some(&s.alias),
+                    &s.flags,
+                )?);
+            }
+            // sanitized copies are built right away — rsync errors surface
+            // before the VM starts (fail closed)
+            let sanitized: Vec<_> = added.iter().filter(|m| m.has_flag("sanitize")).collect();
+            for m in &sanitized {
                 ui::info(format!(
                     "building the sanitized copy {} -> {}...",
                     m.host,
                     ctx.state.sync_dir(&name, &m.alias).display()
                 ));
-                crate::sanitize::sync_mount(&ctx.cfg, &ctx.state, &name, &m)?;
-                ui::info("the copy is ready (secret-free)");
+                crate::sanitize::sync_mount(&ctx.cfg, &ctx.state, &name, m)?;
+            }
+            if !sanitized.is_empty() {
+                ui::info("the sanitized copies are ready (secret-free)");
                 ui::warn(
                     "a sanitized mount is read-only in the guest; changes never flow back to the original",
                 );
             }
             ui::warn(format!(
-                "mounts are applied on start — restart the VM: tartctl stop {name} && tartctl up {name}"
+                "mounts are applied on start — restart the VM: vmcrate stop {name} && vmcrate up {name}"
             ));
         }
-        MountAction::Remove { host } => {
-            let resolved = std::fs::canonicalize(&host)
-                .with_context(|| format!("remove: the path does not exist: {host}"))?;
-            let host_s = resolved.to_string_lossy();
-            if !ctx.state.remove_mount_entry(&name, &host_s)? {
-                ui::info(format!("mount '{host_s}' not found"));
-                return Ok(0);
+        MountAction::Remove { host, alias } => match (host, alias) {
+            (Some(h), None) => {
+                let resolved = std::fs::canonicalize(&h)
+                    .with_context(|| format!("remove: the path does not exist: {h}"))?;
+                let host_s = resolved.to_string_lossy().to_string();
+                if ctx.state.remove_mount_entry(&name, &host_s)? {
+                    ui::info(format!("removed: {host_s}"));
+                } else {
+                    ui::info(format!("mount '{host_s}' not found"));
+                }
             }
-            ui::info(format!("removed: {host_s}"));
-        }
+            (None, Some(a)) => {
+                if ctx.state.remove_mount_entry_by_alias(&name, &a)? {
+                    ui::info(format!("removed: {a} (alias)"));
+                } else {
+                    ui::info(format!("mount '{a}' not found (alias)"));
+                }
+            }
+            _ => bail!("remove needs exactly one of: a host path or --alias ALIAS"),
+        },
         MountAction::List => {
             let guest = ctx
                 .state
-                .get_conf(&name, "OS", "macos")
+                .conf_value(&name, "OS", "macos")
                 .ok()
                 .and_then(|os| crate::platform::GuestOs::parse(&os))
                 .unwrap_or(crate::platform::GuestOs::Macos);

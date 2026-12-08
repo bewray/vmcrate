@@ -11,8 +11,8 @@ use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const BEGIN_PREFIX: &str = "# BEGIN tartctl-managed";
-const END_PREFIX: &str = "# END tartctl-managed";
+const BEGIN_PREFIX: &str = "# BEGIN vmcrate-managed";
+const END_PREFIX: &str = "# END vmcrate-managed";
 
 /// Path to ~/.ssh/config.
 pub fn config_path() -> PathBuf {
@@ -70,7 +70,7 @@ fn entry_text(name: &str, ip: &str, user: &str, key: &Path) -> String {
 
 fn block_text(entries: &[String]) -> String {
     let mut s = String::from(BEGIN_PREFIX);
-    s.push_str(" — managed by tartctl, do not edit by hand\n");
+    s.push_str(" — managed by vmcrate, do not edit by hand\n");
     for e in entries {
         s.push_str(e);
         s.push('\n');
@@ -112,7 +112,7 @@ fn write_block(path: &Path, entries: &[String]) -> Result<bool> {
             store(path, &join_lines(&out))
         }
         (Some(_), None) | (None, Some(_)) | (Some(_), Some(_)) => bail!(
-            "{} has an unbalanced tartctl managed block — fix the BEGIN/END markers manually",
+            "{} has an unbalanced managed block — fix the BEGIN/END markers manually",
             path.display()
         ),
         (None, None) => {
@@ -211,7 +211,7 @@ mod tests {
         assert!(s.contains("Host myserver"), "{s}");
 
         // an unbalanced block is an error; the file stays intact
-        fs::write(&conf_path, "x\n# BEGIN tartctl-managed\ny\n").unwrap();
+        fs::write(&conf_path, "x\n# BEGIN vmcrate-managed\ny\n").unwrap();
         conf_with_ip(&state.dir, "sandbox-a", "1.2.3.4");
         assert!(rebuild_in(&fake_home, &state).is_err());
         let s = fs::read_to_string(&conf_path).unwrap();

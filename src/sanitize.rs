@@ -59,8 +59,12 @@ mod tests {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
         Config {
             tart_bin: "tart".into(),
+            vetu_bin: "vetu".into(),
+            backend: crate::backends::BackendKind::default(),
+            locale: crate::i18n::Locale::default(),
             vm_name_prefix: "sandbox-".into(),
-            default_image: String::new(),
+            image_macos: String::new(),
+            image_linux: String::new(),
             default_os: "macos".into(),
             default_ssh_user: String::new(),
             default_ssh_password: String::new(),
@@ -84,7 +88,7 @@ mod tests {
         let c = cfg();
         let home = std::env::var("HOME").unwrap();
         let dev = std::path::Path::new(&home).join("Dev");
-        let root = crate::testutil::TempDir::new(&dev, "tartctl-sanitize-test");
+        let root = crate::testutil::TempDir::new(&dev, "vmcrate-sanitize-test");
         let proj = root.join("proj");
         std::fs::create_dir_all(proj.join(".ssh")).unwrap();
         std::fs::write(proj.join(".ssh/id_rsa"), "x").unwrap();

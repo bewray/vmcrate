@@ -1,13 +1,12 @@
-//! Console output — literal counterparts of the bash info/warn helpers.
-//! The message prefix follows the binary name; errors returned as `Result`
-//! are printed by main as "ERROR: ..." (the die analogue).
+//! Console output: the user plane, `[vmcrate]`-prefixed and localized via
+//! `i18n`. Errors returned as `Result` are printed by main as "ERROR: ...".
 
-/// The info() analogue: prints "[tartctl] ...".
+/// The info() analogue: prints "[vmcrate] ...".
 pub fn info(msg: impl std::fmt::Display) {
-    println!("[tartctl] {msg}");
+    println!("[vmcrate] {msg}");
 }
 
-/// The warn() analogue: prints "[tartctl] WARNING: ..." to stderr.
+/// The warn() analogue: prints "[vmcrate] WARNING: ..." to stderr.
 pub fn warn(msg: impl std::fmt::Display) {
-    eprintln!("[tartctl] WARNING: {msg}");
+    eprintln!("[vmcrate] WARNING: {msg}");
 }

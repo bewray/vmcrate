@@ -1,9 +1,8 @@
-//! State files under `~/.tart-sandbox` — formats are 1:1 with the bash version:
+//! State files under `~/.vmcrate`:
 //!   `<name>.conf`    KEY=value
 //!   `<name>.mounts`  host<TAB>alias[<TAB>flags]  (flags: ro, force, sanitize)
 //!   `<name>.pid`     pid of the tart run process
 //!   `logs/<name>.log`  tart run output
-//! Existing VMs created by sandbox.sh keep working without migration.
 
 use anyhow::{Result, anyhow};
 use std::collections::BTreeMap;
@@ -54,7 +53,7 @@ impl State {
         Self { dir: dir.into() }
     }
 
-    /// The mkdir -p "$STATE_DIR" "$LOG_DIR" part of the bash load_config().
+    /// Create the state dir and the logs dir (mkdir -p).
     pub fn ensure(&self) -> Result<()> {
         fs::create_dir_all(&self.dir)?;
         fs::create_dir_all(self.log_dir())?;
@@ -99,19 +98,56 @@ impl State {
         self.sync_root().join(name).join(alias)
     }
 
+    /// Scratch space for materialized step scripts: $STATE_DIR/tmp.
+    pub fn tmp_dir(&self) -> PathBuf {
+        self.dir.join("tmp")
+    }
+
+    /// Root of the provision markers: $STATE_DIR/provisioned.
+    pub fn provisioned_root(&self) -> PathBuf {
+        self.dir.join("provisioned")
+    }
+
+    /// One VM's provision markers: $STATE_DIR/provisioned/<name>.
+    pub fn provisioned_dir(&self, name: &str) -> PathBuf {
+        self.provisioned_root().join(name)
+    }
+
+    /// The provision output log: logs/<name>.provision.log.
+    pub fn provision_log(&self, name: &str) -> PathBuf {
+        self.log_dir().join(format!("{name}.provision.log"))
+    }
+
+    /// Root of the secrets storage: $STATE_DIR/secrets. It sits outside
+    /// ALLOWED_MOUNT_ROOTS by construction and is explicitly denied as a
+    /// mount target by the security policy (fail closed).
+    pub fn secrets_root(&self) -> PathBuf {
+        self.dir.join("secrets")
+    }
+
+    /// One VM's secrets: $STATE_DIR/secrets/<name>.
+    pub fn secrets_dir(&self, name: &str) -> PathBuf {
+        self.secrets_root().join(name)
+    }
+
+    /// One secret file: $STATE_DIR/secrets/<name>/<KEY> (0o600).
+    pub fn secret_file(&self, name: &str, key: &str) -> PathBuf {
+        self.secrets_dir(name).join(key)
+    }
+
     pub fn read_conf(&self, name: &str) -> Result<BTreeMap<String, String>> {
         let f = self.conf_file(name);
         if !f.is_file() {
             return Err(anyhow!(
-                "VM '{name}' not found (missing {}). Create it first: tartctl create {name}",
+                "VM '{name}' not found (missing {}). Create it first: vmcrate create {name}",
                 f.display()
             ));
         }
         Ok(parse_conf(&fs::read_to_string(&f)?))
     }
 
-    /// get_conf() analogue: an empty value in the file means "use the default".
-    pub fn get_conf(&self, name: &str, key: &str, default: &str) -> Result<String> {
+    /// conf_value() analogue: an empty value in the file means "use the default".
+    pub fn conf_value(&self, name: &str, key: &str, default: &str) -> Result<String> {
         let conf = self.read_conf(name)?;
         let v = conf.get(key).map(String::as_str).unwrap_or("");
         Ok(if v.is_empty() {
@@ -158,8 +194,8 @@ impl State {
             .unwrap_or(0)
     }
 
-    /// bash add_mount() analogue: replaces the line for this host (updating
-    /// name/flags) and appends the new line at the end.
+    /// Replaces the entry for this host (flags updated in place), or appends
+    /// a new line when the host is not present yet.
     pub fn add_mount_entry(&self, name: &str, host: &str, alias: &str, flags: &str) -> Result<()> {
         let f = self.mounts_file(name);
         let existing = fs::read_to_string(&f).unwrap_or_default();
@@ -179,7 +215,8 @@ impl State {
         Ok(())
     }
 
-    /// The bash remove branch: false means the mount was not found.
+    /// Removes the entry for this host, or by alias (the host path may have
+    /// moved away and no longer canonicalizes). false means the mount was not found.
     pub fn remove_mount_entry(&self, name: &str, host: &str) -> Result<bool> {
         let f = self.mounts_file(name);
         let existing = fs::read_to_string(&f).unwrap_or_default();
@@ -190,6 +227,23 @@ impl State {
         let kept: Vec<String> = existing
             .lines()
             .filter(|l| !l.starts_with(&prefix))
+            .map(str::to_string)
+            .collect();
+        crate::fsx::write_atomic(&f, &join_lines(&kept), 0o600)?;
+        Ok(true)
+    }
+
+    /// Remove every mount line with this alias; false means none had it.
+    pub fn remove_mount_entry_by_alias(&self, name: &str, alias: &str) -> Result<bool> {
+        let f = self.mounts_file(name);
+        let existing = fs::read_to_string(&f).unwrap_or_default();
+        let matches_alias = |l: &str| l.split('\t').nth(1) == Some(alias);
+        if !existing.lines().any(matches_alias) {
+            return Ok(false);
+        }
+        let kept: Vec<String> = existing
+            .lines()
+            .filter(|l| l.split('\t').nth(1) != Some(alias))
             .map(str::to_string)
             .collect();
         crate::fsx::write_atomic(&f, &join_lines(&kept), 0o600)?;
@@ -275,6 +329,6 @@ mod tests {
         let st = State::new(dir.path());
         let err = st.read_conf("nope").unwrap_err().to_string();
         assert!(err.contains("VM 'nope' not found"), "{err}");
-        assert!(err.contains("tartctl create nope"), "{err}");
+        assert!(err.contains("vmcrate create nope"), "{err}");
     }
 }

@@ -1,8 +1,8 @@
 //! Execution context: config + state + shared command helpers.
 
+use crate::api;
 use crate::config::Config;
 use crate::state::State;
-use crate::tart;
 use anyhow::Result;
 
 pub struct Ctx {
@@ -19,13 +19,18 @@ impl Ctx {
         Ok(Self { cfg, state })
     }
 
-    /// norm_name: add the prefix unless the user already typed it.
-    pub fn norm_name(&self, raw: &str) -> String {
-        self.cfg.norm_name(raw)
+    /// normalize_name: add the prefix unless the user already typed it. The
+    /// result is validated here — every name-bearing command goes through
+    /// this call, so host path traversal and guest shell metacharacters never
+    /// reach the state dir or the guest shell (fail closed).
+    pub fn normalize_name(&self, raw: &str) -> Result<String> {
+        let full = self.cfg.normalize_name(raw);
+        crate::security::check_vm_name(&full)?;
+        Ok(full)
     }
 
     /// require_running(): the VM must be running and have an IP.
     pub fn require_running(&self, name: &str) -> Result<String> {
-        tart::require_running(&self.cfg, name)
+        api::require_running(&self.cfg, name)
     }
 }

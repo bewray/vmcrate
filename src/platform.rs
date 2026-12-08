@@ -1,6 +1,6 @@
 //! Platform layer — the single seam for host-OS and guest-OS specifics.
 //!
-//! tartctl currently runs on macOS hosts with macOS/Linux guests. Windows
+//! vmcrate currently runs on macOS hosts with macOS/Linux guests. Windows
 //! guests (and other backends/hosts) will plug in here without touching the
 //! command layer: nothing outside this module may hardcode an OS path or an
 //! OS-specific default.
@@ -58,9 +58,16 @@ impl GuestOs {
     pub fn supports_rosetta(&self) -> bool {
         matches!(self, Self::Linux)
     }
+
+    /// The hosts file inside the guest (the windows value is provisional).
+    pub fn guest_hosts_path(&self) -> &'static str {
+        match self {
+            Self::Macos | Self::Linux | Self::Windows => "/etc/hosts",
+        }
+    }
 }
 
-/// Host operating system tartctl itself runs on.
+/// Host operating system vmcrate itself runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostOs {
     Macos,
@@ -126,6 +133,20 @@ pub fn home_dir() -> PathBuf {
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_default()
+}
+
+/// The `ps` argument style differs per host OS: BSD (macOS) vs procps (Linux).
+pub fn ps_cmd_args() -> &'static [&'static str] {
+    match detect_host() {
+        HostOs::Macos => &["-axo", "command="],
+        HostOs::Linux | HostOs::Windows | HostOs::Other => &["-eo", "args="],
+    }
+}
+
+/// Where the guest keeps vmcrate-delivered secrets (macos/linux now, windows
+/// provisional). Values arrive via scp with 0600 — never via mounts.
+pub fn guest_secrets_dir() -> &'static str {
+    "~/vmcrate-secrets"
 }
 
 /// Validate a guest OS value coming from the CLI or config.

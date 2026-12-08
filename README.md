@@ -1,158 +1,263 @@
-# tartctl — менеджер Tart VM-песочниц для ИИ-агентов (Rust)
+# vmcrate
 
-Полный порт `../tart-sandbox/sandbox.sh` (555 строк bash) на Rust.
-Тот же CLI, те же сообщения, те же форматы файлов состояния — bash-версия
-остаётся рядом как reference, существующие VM работают без миграции.
+**vmcrate** — a manager of Tart-based VM sandboxes for safe AI-agent work on
+your code. Flat state files under `~/.vmcrate`, a predictable CLI and
+fail-closed security by default.
 
-## Установка
+> Русская версия: [README.ru.md](README.ru.md)
+
+Highlights:
+
+* Sandboxes on Virtualization.framework: the guest is isolated from the host —
+  the agent only sees what is explicitly mounted.
+* Fail-closed security: a mount-root whitelist, system zones always denied, a
+  secret scanner, sanitized copies; every decision lands in the audit log.
+* Leak-free secrets: 0600 host storage, scp delivery, values travel through
+  stdin only — never argv, never logs.
+* Multi-VM projects: `vmcrate-compose.yaml` with `depends_on`, profiles and
+  per-OS images; `.env` values interpolate as `${VAR}`.
+* Custom VM images: `Sandboxfile.yaml` — a Dockerfile-style recipe producing
+  a reusable local image.
+* Guest-to-guest wiring: managed `/etc/hosts` blocks and `net pair` for
+  mac↔linux ssh trust without nested virtualization.
+* Multilingual output: `locale = "en" | "ru"` (Symfony-style catalogs with
+  `%placeholders%`); defaults from `LANG`.
+
+## Quick start
+
+macOS 13+ on Apple Silicon, [Tart 2.x](https://tart.run)
+(`brew install openai/tools/tart`), `expect`/`ssh` (bundled with macOS).
+
+Platforms:
+
+| Host | Status |
+|---|---|
+| macOS 13+ (Apple Silicon) | supported today |
+| Linux | supported — `BACKEND=vetu` ([openai/vetu](https://github.com/openai/vetu); Linux guests only, no host mounts yet) |
+| Windows | todo — reserved `qemu` backend (see ROADMAP §8) |
+
+Guests: macOS and Linux today, Windows guest is reserved (`os list`).
 
 ```bash
-cd Infra/tartctl
-cargo build --release
-# бинарник: target/release/tartctl (можно симлинкнуть в ~/.local/bin)
+cd Infra/vmcrate && cargo build --release
+export PATH="$PWD/target/release:$PATH"
+
+vmcrate init                                 # verify tart + generate the sandbox SSH key
+vmcrate create dev --mount ~/Dev/myproject   # clone the base image + mount
+vmcrate start dev                               # start in the background + wait for an IP
+vmcrate keyinstall dev                       # install the key into the guest (once)
+vmcrate exec dev 'uname -m'                  # run a command without logging in
+vmcrate stop dev && vmcrate rm dev -f   # clean up
 ```
 
-Требования: macOS 13+ на Apple Silicon, [Tart 2.x](https://tart.run)
-(`brew install openai/tools/tart`), `expect`/`ssh` (есть в macOS).
-
-## Быстрый старт
+A multi-VM project is three commands on top of `vmcrate-compose.yaml`:
 
 ```bash
-tartctl init                                   # проверка tart + SSH-ключ песочниц
-tartctl create dev --mount ~/Dev/myproject    # клон базового образа + маунт
-tartctl up dev                                 # запуск в фоне + ожидание IP
-tartctl keyinstall dev                         # один раз залить ключ в гостя
-tartctl ssh dev                                # интерактивный вход
-tartctl exec dev 'uname -m'                    # команда без входа
-tartctl stop dev && tartctl destroy dev -f    # уборка
+vmcrate compose up      # depends_on ordering, parallel IP waits
+vmcrate ps                 # все песочницы: docker ps (проектные VM — тоже здесь)
+vmcrate compose down    # stop and remove everything, clean the ssh config
 ```
 
-## Команды (полный паритет с sandbox.sh)
+## Usage
 
-`init`, `create <имя> [--image] [--os] [--user/--pass] [--cpu/--memory]
-[--disk GB] [--rosetta] [--mount ПУТЬ[:АЛИЯС][:ro][:sanitize]]`, `up <имя>
-[--gui]`, `gui`, `headless`, `ssh`, `exec`, `keyinstall`, `mount <имя>
-add|list|remove` (`add` понимает `--ro`, `--force`, `--sanitize`), `sync`,
-`ip`, `stop`, `destroy [-f]`, `list` (`ls`), `pull`.
+| Command | What it does |
+|---|---|
+| `create <name> [--os macos\|linux] [--image] [--cpu/--memory/--disk] [--rosetta] [--mount PATH[:ALIAS][:ro][:sanitize]]` | clone the base image into a new VM |
+| `start <name> [--gui]` · `restart [--gui/--headless]` | start · restart (docker restart; the flags switch the display mode) |
+| `ssh <name>` · `exec <name> <cmd…>` | interactive login · run a command without one |
+| `keyinstall <name>` | install the SSH key into the guest (once, after create+up) |
+| `ip <name>` · `ps` · `logs <name>` · `info <name>` | guest IP · all sandboxes · log tail · one VM.s facts · pre-pull an image |
+| `cp <vm>:<path> <path>` · `cp <path> <vm>:<path>` | copy files host↔guest (docker cp syntax) |
+| `stop <name>` · `restart <name>` · `rm <name> [-f]` | stop · restart (docker restart) · remove the VM with its metadata |
+| `mount <name> add\|list\|remove` | mounts: several paths via repeatable `--path`, `remove --alias` |
+| `sync <name>` | rebuild the sanitized mount copies |
+| `secret <name> set\|setf\|list\|rm\|push\|wipe` | secrets: host storage + delivery into the guest |
+| `provision <name> --script … [--force] [--only]` | idempotent bootstrap (sha256 markers) |
+| `os list\|show` | the guest OS catalog and per-OS default images |
+| `compose [-f file] config\|pull\|up\|stop\|restart\|down\|exec\|logs\|net` | project orchestration |
+| `build [-f Sandboxfile.yaml] [--tag] [--env-file]` | build a reusable VM image |
+| `net pair\|unpair <a> <b>` | guest→guest ssh trust |
+| `-v/-q`, `RUST_LOG` | log levels; log files live in `$STATE_DIR/logs/` |
 
-## Безопасность (fail closed)
+## Security (fail closed)
 
-- монтируется только явно добавленное и только из белого списка
-  `ALLOWED_MOUNT_ROOTS` (по умолчанию `~/Dev`);
-- системные пути (`$HOME`, `/`, `/Users`, `/System`, `/Library`, `/private`,
-  `/etc`, `/usr`, `/bin`, `/sbin`, `/var`, `/opt`) запрещены всегда — `--force`
-  не помогает;
-- секреты в маунтах (`.ssh`, `.env`, `*.pem`, `id_rsa*`, …) — политика
-  `SECRET_POLICY=deny` (запрет) / `warn` (предупреждение); осознанный обход —
-  `mount add --force`; `.env.example` секретом не считается, служебные
-  каталоги (`.git`, `node_modules`, …) не сканируются, глубина —
-  `SECRET_SCAN_DEPTH`;
-- **sanitized-маунты**: `mount add <путь> [имя] --sanitize` (или
-  `create --mount ПУТЬ:АЛИЯС:sanitize`) не отдаёт гостю оригинал, а строит
-  rsync-копию в `~/.tart-sandbox/sync/<имя>/<алиас>/` **без секретов** —
-  секреты не запрещают маунт, а исключаются из копии (полный обход, без лимита
-  глубины и без пропуска служебных каталогов). В госте копия всегда read-only,
-  изменения в оригинал не переносятся; освежить — `tartctl sync <имя>`
-  (копия также перестраивается при каждом `up`; rsync упал — запуск отменяется);
-- **повторная проверка всех маунтов при каждом `up`.**
+* Only explicitly added mounts, and only from the `allowed_mount_roots`
+  whitelist (default `~/Dev`); every mount is re-checked on each `up`.
+* System zones (`$HOME`, `/`, `/Users`, `/System`, `/Library`, `/private`,
+  `/etc`, `/usr`, `/bin`, `/sbin`, `/var`, `/opt`) are always denied —
+  `--force` does not help. Paths are canonicalized: `..`-traversal and
+  symlink escapes do not get through.
+* VM names, mount aliases and SSH_USER pass a character whitelist at the
+  boundary — host path traversal and guest shell injection are impossible;
+  SSH_PASSWORD travels to expect via the environment, never the script.
+* Secrets inside mounts (`.ssh`, `.env`, `*.pem`, `id_rsa*`, …): the
+  `secret_policy = "deny"|"warn"` policy; the knowing bypass is
+  `mount add --force` (a loud warning + an audit record). `.env.example` is
+  not a secret, `.git`/`node_modules` are not scanned, depth is
+  `secret_scan_depth`.
+* **Sanitized mounts** (`--sanitize`) never hand the guest the original: an
+  rsync copy without secrets (full tree walk, no depth limit) is built under
+  `~/.vmcrate/sync/<name>/<alias>/`; it is read-only in the guest.
+* The secret storage (`$STATE_DIR/secrets/`) is never mountable — not even as
+  a subdirectory, not even with `--force`.
+* Every security decision is a flat line in `$STATE_DIR/logs/audit.log`:
+  `mount_allowed`, `mount_denied`, `secret_pushed`, `provision_step_done`, …
 
-## Конфигурация
+A dedicated regression suite for sandbox escapes: `cargo test --test security`.
 
-Приоритет: env (`SANDBOX_*`, `TART_BIN`) → `~/.config/tartctl/config.toml` →
-`./config.sh` (старый формат, ключи 1:1 с bash-версией) → дефолты.
+## Projects
 
-Новый формат (пример):
+### compose — multi-VM from one file (`vmcrate-compose.yaml`)
+
+```yaml
+settings:
+  prefix: myproj-             # VM names: myproj-<name>
+
+vm:
+  - name: mac-builder
+    os: macos                 # macos | linux | windows (reserved)
+    cpu: 8
+    mounts: ["../project:work:sanitize", "../docs:docs:ro"]
+    secrets: [NPM_TOKEN]      # delivered into the guest after up
+    provision: [bootstrap/01-tools.sh]
+    links: [linux-runner]     # /etc/hosts peer records in both guests
+    auto_provision: true
+  - name: linux-runner
+    os: linux
+    depends_on: [mac-builder]
+    profiles: [full]
+```
+
+`depends_on` defines the start order (topological levels); IP waits inside a
+level run in parallel; `profiles` are enabled with `--profile`; after `up`,
+`links` syncs the managed `/etc/hosts` block inside every linked guest
+(`<name>.vmcrate.local` → IP) — a working mac↔linux setup without nested
+virtualization; `compose net status|sync` shows the state and re-syncs after a
+DHCP change. `vmcrate net pair a b` grants guest `a` ssh access to `b` (the
+keypair lives on the host; `--push-key` copies the private half into a guest —
+a knowing, warned-about risk).
+
+### Sandboxfile — your own VM image (Dockerfile-style)
+
+```yaml
+from: ghcr.io/cirruslabs/ubuntu:latest   # the base image
+tag: myproj-base                         # the built image name
+os: linux                                # optional
+run:                                     # steps in order, like RUN
+  - scripts/01-apt.sh                    # a script file (relative to the recipe)
+  - apt-get install -y curl              # an inline command
+```
+
+`vmcrate build` clones the base, applies the steps over ssh and stops the VM —
+the stopped VM is the image (`tart list` sees it). In a compose project it is attached
+with `build: Sandboxfile.yaml` and built lazily on the first `up`; specifying
+`image` and `build` together is an error. Rebuilding over an existing tag is
+refused (`rm` first).
+
+### .env — values for `${VAR}` in the YAML
+
+A `.env` file sits next to the compose file or the recipe (docker-compose
+format: `KEY=value`, `#` comments, `export`, quotes):
+
+```yaml
+settings:
+  prefix: ${PREFIX:-sandbox-}
+vm:
+  - name: ${SVC}
+    image: ${IMAGE:?set IMAGE in .env}
+    mounts: ["${DIR}/src:work"]
+```
+
+* Operators: `${VAR}`, `${VAR:-default}` (unset and empty), `${VAR-default}`
+  (unset only), `${VAR:?text}` — an error when the variable is missing;
+  `$$` is a literal `$`.
+* Precedence: shell variable > `.env` > default; `--env-file PATH` points at
+  an explicit file (must exist).
+* Scope — host-side fields only; `$` inside guest `run:` steps is expanded by
+  the guest shell.
+* `.env` is not for secrets: an interpolated value is visible in
+  `compose config`; tokens go through `vmcrate secret`, and `.env` files inside
+  mounted directories are banned by the SecretScanner anyway.
+
+## Configuration
+
+Precedence: env (`VMCRATE_*`) → `~/.config/vmcrate/config.toml` → defaults.
+Every key is addressable as `VMCRATE_<KEY>` (e.g. `VMCRATE_TART_BIN`,
+`VMCRATE_STATE_DIR`, `VMCRATE_LOCALE`).
 
 ```toml
+locale = "en"                   # interface language: en | ru (default from $LANG)
+backend = "tart"                # the hypervisor; avf/qemu/vetu are reserved (fail-closed)
 tart_bin = "tart"
 vm_name_prefix = "sandbox-"
-default_image = "ghcr.io/cirruslabs/macos-tahoe-base:latest"
-default_os = "macos"          # macos | linux
-default_ssh_user = "admin"
-default_ssh_password = "admin"
+default_os = "macos"           # macos | linux
 default_cpu = 4
 default_memory_mb = 4096
-default_disk_gb = 60           # размер диска новой VM (только увеличение)
-allowed_mount_roots = ["/Users/you/Dev"]   # или строка "~/Dev:/work" через ':'
+default_disk_gb = 60            # grow-only (a tart limitation)
+allowed_mount_roots = ["/Users/you/Dev"]
 ip_wait_seconds = 180
-secret_policy = "deny"         # deny | warn
+secret_policy = "deny"          # deny | warn
 secret_scan_depth = 4
-ssh_config_sync = true         # обновлять ~/.ssh/config при up/destroy
-state_dir = "/Users/you/.tart-sandbox"
+ssh_config_sync = true          # the managed block in ~/.ssh/config
+state_dir = "/Users/you/.vmcrate"
+
+[image]                         # per-OS default images (create/compose)
+macos = "ghcr.io/cirruslabs/macos-tahoe-base:latest"
+linux = "ghcr.io/cirruslabs/ubuntu:latest"
 ```
 
-`SANDBOX_CONFIG=/путь/config.sh` — явный путь к старому конфигу.
+Interface language: `locale = "en" | "ru"` (or the `VMCRATE_LOCALE`
+variable); when unset it is derived from `LANG` (`ru*` → Russian). An
+unsupported locale is a configuration error (fail closed). Messages follow
+the Symfony style: catalogs with dotted keys and `%placeholders%`
+(`src/i18n.rs`).
 
-## Файлы состояния (форматы 1:1 с bash)
+## Observability
+
+User-plane: the `[vmcrate] …` prefix, in the configured locale. Operator
+plane: `tracing` on stderr (WARN by default; `-v` → DEBUG, `-vv` → TRACE,
+`-q` → errors only, `RUST_LOG` beats the flags) and the full DEBUG stream in
+`$STATE_DIR/logs/vmcrate.YYYY-MM-DD.log` (daily rotation, 14-day retention).
+Security decisions are duplicated into `$STATE_DIR/logs/audit.log`.
+
+## State files
 
 ```text
-~/.tart-sandbox/
-├── <имя>.conf                  # KEY=value (BASE_IMAGE, OS, SSH_*, CPU, DISK_GB, ROSETTA, IP, …)
-├── <имя>.mounts                # host<TAB>алиас[<TAB>флаги] (ro, force, sanitize)
-├── <имя>.pid                   # pid процесса tart run
-├── logs/<имя>.log              # вывод tart run
-├── sync/<имя>/<алиас>/         # sanitized-копии маунтов (без секретов)
-└── id_ed25519_sandbox(.pub)    # SSH-ключ всех песочниц
+~/.vmcrate/
+├── <name>.conf                  # KEY=value (BASE_IMAGE, OS, SSH_*, CPU, DISK_GB, ROSETTA, IP, …)
+├── <name>.mounts                # host<TAB>alias[<TAB>flags] (ro, force, sanitize)
+├── <name>.pid                   # pid of the tart run process
+├── secrets/<name>/<KEY>         # secret values (0o600)
+├── provisioned/<name>/          # provision step markers (sha256)
+├── logs/                        # tart run, vmcrate.YYYY-MM-DD.log, audit.log
+├── sync/<name>/<alias>/         # sanitized mount copies (secret-free)
+└── id_ed25519_sandbox(.pub)     # the SSH key of every sandbox
 ```
 
-Плюс управляемый блок `# BEGIN/END tartctl-managed` в `~/.ssh/config`:
-`Host <имя>` → IP, User, IdentityFile песочниц. Обновляется при каждом
-успешном `up` (запись `ssh sandbox-dev` работает из любого терминала),
-убирается при `destroy`; всё вне блока не трогается. Отключается
-`SSH_CONFIG_SYNC=no` / `ssh_config_sync = false`.
+The `# BEGIN/END vmcrate-managed` block in `~/.ssh/config` provides a
+`Host <name>` entry (IP, User, IdentityFile) after every successful `start` and
+is removed on `rm`; everything outside the block is untouched. Disable
+with `ssh_config_sync = false`.
 
-## Отличия от bash-версии
+## Docs
 
-- префикс сообщений `[tartctl]` вместо `[sandbox]`; весь вывод CLI — на
-  английском (bash-версия выводит по-русски);
-- `tart run` запускается через собственную process group (аналог `nohup … &`),
-  без зомби; режим gui/headless определяется по cmdline живого процесса — так же;
-- конфиг опционально в TOML; `config.sh` полностью поддерживается;
-- roadmap bash-версии реализован: `--disk` при `create` (через
-  `tart set --disk-size`; tart умеет только увеличивать диск), `--rosetta`
-  при `create` (для `--os linux`; в `.conf` пишется `ROSETTA=yes`),
-  sanitized-маунты с командой `sync`, автообновление `~/.ssh/config`.
-  В `.conf` добавляются ключи `DISK_GB` и `IP` — bash-версия их молча
-  игнорирует, VM остаются взаимозаменяемыми;
-- bash-референс заморожен (снапшот без изменений: `/tmp/tart-sandbox`).
+* [**ARCHITECTURE.md**](ARCHITECTURE.md) — layers, module map, platform seam
+* [**ROADMAP.md**](ROADMAP.md) — plan, decisions and status
+* [**USER_CASES.md**](USER_CASES.md) — scenarios UC-01…UC-10
 
-## Платформенный слой
-
-Весь OS-специфичный код собран в `src/platform.rs` — единственный шов для
-будущих бэкендов и гостей:
-
-- `GuestOs` — macos | linux; **windows** зарезервирован: тип и валидация есть,
-  но `tartctl create --os windows` падает с понятной ошибкой «not supported
-  yet», пока не появится бэкенд;
-- `HostOs` + `system_zones(host)` — системные зоны запрета маунтов по хосту
-  (`/System`, `/Library`, … для macOS; `C:\Windows`, `C:\Program Files`, …
-  для Windows; `/etc`, `/boot`, … для Linux);
-- `home_dir()` — `$HOME` или `%USERPROFILE%` (конфиг, ssh-config, state dir);
-- гостевые пути маунтов по типу гостя: `/Volumes/My Shared Files/<имя>` для
-  macOS-гостей, `/mnt/shared/<имя>` для Linux (раньше сообщение всегда
-  показывало macOS-путь), `Z:\` — provisional для Windows.
-
-Ничего OS-специфичного вне этого модуля — команды и домен не хардкодят пути.
-
-## Инфраструктура тестов
-
-- Тесты полностью чистят за собой: unit-тесты используют `crate::testutil::TempDir`
-  (удаление в `Drop` — срабатывает даже при панике), интеграционные — `Env::drop`.
-  После прогона не остаётся ни файлов, ни процессов.
-- Интеграционные тесты шлют вызовы в шимы по `TART_BIN`; `ssh`/`expect` подменяются
-  через `fakebin` в `PATH`.
-
-## Разработка
+## Development
 
 ```bash
-cargo nextest run          # 34 unit + 27 интеграционных (шимы tart/rsync/ssh/expect)
-cargo llvm-cov --summary-only   # покрытие строк ≥85% (сейчас ~93%)
-cargo clippy --all-targets -- -D warnings
-cargo fmt --check
+cargo test                       # 113 unit + 61 cli + 16 security (fake tart/rsync/ssh/expect/scp shims)
+cargo test --test security       # the security suite only: sandbox escapes and injections
+VMCRATE_E2E=1 cargo test --test e2e   # a full cycle against the real Tart (outside CI)
+cargo llvm-cov --summary-only    # line coverage ≥85%
+cargo clippy --all-targets -- -D warnings && cargo fmt --check
+cargo mutants -f 'src/security.rs' -f 'src/ssh.rs'   # mutation-check the security code
 ```
 
-Приходящим из Go: разбор архитектуры и кода с параллелями к Go —
-[ARCHITECTURE.md](ARCHITECTURE.md).
-
-Интеграционные тесты не требуют ни реального Tart, ни сети: подменный `tart`
-(шим на bash) подставляется через `TART_BIN`, `ssh` — через PATH.
+The harness is shared (`tests/common`): `tart`/`rsync`/`ssh`/`expect`/`scp`
+shims and an isolated `HOME` per test; tests clean up after themselves even
+on panic. All OS-specific code lives in `src/platform.rs`, the single seam
+for future backends (the windows guest is reserved and rejected with a clear
+message).

@@ -1,14 +1,20 @@
-//! CLI definition: a mirror of the sandbox.sh command surface.
+//! CLI definition: the vmcrate command surface.
 
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(
-    name = "tartctl",
+    name = "vmcrate",
     version,
-    about = "tartctl — manage Tart VM sandboxes for safe AI agent work"
+    about = "vmcrate — manage VM sandboxes for safe AI agent work"
 )]
 pub struct Cli {
+    /// -v: debug logs on stderr, -vv: trace (the file log is always full)
+    #[arg(short = 'v', long, action = clap::ArgAction::Count)]
+    pub verbose: u8,
+    /// -q: errors only on stderr
+    #[arg(short = 'q', long)]
+    pub quiet: bool,
     #[command(subcommand)]
     pub cmd: Cmd,
 }
@@ -45,16 +51,12 @@ pub enum Cmd {
         #[arg(long = "mount")]
         mounts: Vec<String>,
     },
-    /// start the VM in the background (headless; --gui opens a window) and wait for an IP
-    Up {
+    /// start the VM in the background (headless; --gui opens a window) and wait for an IP (docker start)
+    Start {
         name: String,
         #[arg(long)]
         gui: bool,
     },
-    /// open the VM window (a headless instance is restarted)
-    Gui { name: String },
-    /// switch the VM back to the windowless background mode
-    Headless { name: String },
     /// interactive SSH session into the VM
     Ssh { name: String },
     /// run a command in the VM over SSH
@@ -75,30 +77,201 @@ pub enum Cmd {
     Ip { name: String },
     /// stop the VM
     Stop { name: String },
-    /// delete the VM and its metadata
-    Destroy {
+    /// stop a running VM and start it again (docker restart); a stopped VM
+    /// is simply started, the window mode is preserved
+    /// stop a running VM and start it again (docker restart); a stopped VM is
+    /// simply started, the window mode is preserved; --gui/--headless switch
+    /// the display mode on the way
+    Restart {
+        name: String,
+        /// restart with the graphics window open
+        #[arg(long)]
+        gui: bool,
+        /// restart in the windowless background mode
+        #[arg(long)]
+        headless: bool,
+    },
+    /// remove the VM and its metadata (docker rm)
+    Rm {
         name: Option<String>,
         /// skip the confirmation prompt
         #[arg(short = 'f', long)]
         force: bool,
     },
-    /// list all sandboxes
-    #[command(alias = "ls")]
-    List,
+    /// list every sandbox (docker ps)
+    Ps,
     /// download a base image into the local cache
     Pull { image: Option<String> },
+    /// tail a VM's run log (docker logs)
+    Logs { name: String },
+    /// show one VM's facts: os, image, state, ip, resources, mounts, secrets
+    Info { name: String },
+    /// copy files between the host and the VM (docker cp syntax: vm:path)
+    Cp {
+        /// host path, or <vm>:<guest path> to read from the guest
+        source: String,
+        /// host path, or <vm>:<guest path> to write into the guest
+        destination: String,
+    },
     /// refresh the sanitized mount copies of a VM
     Sync { name: String },
+    /// guest OS catalog (defaults to list)
+    Os {
+        #[command(subcommand)]
+        action: Option<OsAction>,
+    },
+    /// VM secrets (defaults to list)
+    Secret {
+        name: String,
+        #[command(subcommand)]
+        action: Option<SecretAction>,
+    },
+    /// run bootstrap steps inside the guest (idempotent)
+    Provision {
+        name: String,
+        /// script to run inside the guest, repeatable (order preserved)
+        #[arg(long = "script")]
+        scripts: Vec<String>,
+        /// re-run even if the step already completed with the same content
+        #[arg(long)]
+        force: bool,
+        /// run only the step matching this slug (or 1-based index)
+        #[arg(long)]
+        only: Option<String>,
+    },
+    /// guest-to-guest trust pairing (name resolution lives in compose net)
+    Net {
+        #[command(subcommand)]
+        action: NetPairAction,
+    },
+    /// multi-VM projects from vmcrate-compose.yaml (docker compose conventions)
+    Compose {
+        /// path to the compose file (default: ./vmcrate-compose.yaml)
+        #[arg(short = 'f', long)]
+        file: Option<String>,
+        /// .env file for ${VAR} interpolation (default: .env next to the
+        /// compose file); the shell environment always wins over the file
+        #[arg(long)]
+        env_file: Option<String>,
+        #[command(subcommand)]
+        action: ComposeAction,
+    },
+    /// build a reusable VM image from a Sandboxfile recipe
+    Build {
+        /// path to the recipe (default: ./Sandboxfile.yaml)
+        #[arg(short = 'f', long)]
+        file: Option<String>,
+        /// override the image tag from the recipe
+        #[arg(long)]
+        tag: Option<String>,
+        /// .env file for ${VAR} interpolation of from/tag/os (default: .env
+        /// next to the recipe; run: steps stay guest-side)
+        #[arg(long)]
+        env_file: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum OsAction {
+    /// show the catalog of guest OSes and their default images
+    List,
+}
+
+#[derive(Subcommand)]
+pub enum SecretAction {
+    /// store a secret read from stdin (the value never goes through argv)
+    Set { key: String },
+    /// store a secret from a file (keys, *.pem, *.npmrc, ...)
+    Setf { key: String, file: String },
+    /// list secret names and sizes (never values)
+    List,
+    /// remove a secret from the host (and from the guest, best effort)
+    Rm { key: String },
+    /// deliver secrets into the guest over scp (chmod 600); all or --key NAME
+    Push {
+        #[arg(long)]
+        key: Option<String>,
+    },
+    /// remove every delivered secret from the guest
+    Wipe,
+}
+
+#[derive(Subcommand)]
+pub enum NetPairAction {
+    /// authorize a on b: a dedicated keypair is generated, b trusts it
+    Pair {
+        a: String,
+        b: String,
+        /// also copy the private key into a's guest (an informed risk)
+        #[arg(long)]
+        push_key: bool,
+    },
+    /// remove the pairing
+    Unpair { a: String, b: String },
+}
+
+#[derive(Subcommand)]
+pub enum ComposeAction {
+    /// validate and print the effective configuration
+    Config,
+    /// pre-pull the images of every VM of the project
+    Pull,
+    /// create and start the VMs in depends_on order (IP waits run in parallel)
+    Up {
+        /// enable optional profiles, repeatable
+        #[arg(long = "profile")]
+        profiles: Vec<String>,
+        /// restrict the run to these VMs (and their dependencies)
+        #[arg(long = "vm")]
+        vms: Vec<String>,
+        /// skip the provisioning steps
+        #[arg(long)]
+        no_provision: bool,
+        /// keep going when a VM fails
+        #[arg(long)]
+        keep_going: bool,
+    },
+    /// stop every VM of the project
+    Stop,
+    /// stop and start every VM of the project again (docker compose restart)
+    Restart,
+    /// stop and delete every VM with its metadata
+    Down,
+    /// run a command in one VM of the project
+    Exec {
+        vm: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
+    /// show the tail of a VM's tart run log
+    Logs { vm: String },
+    /// guest-to-guest networking for links (ROADMAP 4.2)
+    Net {
+        #[command(subcommand)]
+        action: NetAction,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum NetAction {
+    /// show the peer IP table and the hosts-sync state
+    Status,
+    /// re-sync the /etc/hosts blocks after a DHCP change
+    Sync,
 }
 
 #[derive(Subcommand)]
 pub enum MountAction {
-    /// add a mount (applied on the next VM start)
+    /// add a mount (applied on the next VM start); several paths at once via
+    /// repeatable --path PATH[:ALIAS][:ro][:sanitize]
     Add {
-        /// host path
-        host: String,
-        /// mount name in the guest (defaults to the directory name)
+        /// host path (legacy single form; empty when only --path is used)
+        host: Option<String>,
+        /// mount name in the guest for the host path (defaults to the directory name)
         alias: Option<String>,
+        /// extra path in the PATH[:ALIAS][:ro][:sanitize] syntax, repeatable
+        #[arg(long = "path")]
+        extra_paths: Vec<String>,
         /// read-only (a native tart option)
         #[arg(long)]
         ro: bool,
@@ -111,6 +284,12 @@ pub enum MountAction {
     },
     /// show mounts
     List,
-    /// remove a mount by host path
-    Remove { host: String },
+    /// remove a mount by host path or by alias (--alias)
+    Remove {
+        /// host path (canonicalized as when it was added)
+        host: Option<String>,
+        /// remove by mount alias instead of the host path
+        #[arg(long)]
+        alias: Option<String>,
+    },
 }

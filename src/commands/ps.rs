@@ -1,12 +1,12 @@
-//! `list` — a table of all sandboxes from the state files + the honest tart status.
+//! `ps` — a table (docker ps) of all sandboxes from the state files + the honest tart status.
 
+use crate::api;
 use crate::ctx::Ctx;
-use crate::tart;
 use anyhow::Result;
 use std::fs;
 
 pub fn run(ctx: &Ctx) -> Result<i32> {
-    tart::require_tart(&ctx.cfg)?;
+    api::require_backend(&ctx.cfg)?;
     println!(
         "{:<28} {:<8} {:<9} {:<16} MOUNTS",
         "NAME", "OS", "STATE", "IP"
@@ -24,13 +24,13 @@ pub fn run(ctx: &Ctx) -> Result<i32> {
     names.sort();
 
     for name in names {
-        let os = ctx.state.get_conf(&name, "OS", "macos")?;
-        let mut st = tart::vm_state(&ctx.cfg, &name).unwrap_or_default();
+        let os = ctx.state.conf_value(&name, "OS", "macos")?;
+        let mut st = api::vm_state(&ctx.cfg, &name).unwrap_or_default();
         if st == "running" {
             st = "RUNNING".to_string();
         }
         let ip = if st == "RUNNING" {
-            tart::get_ip(&ctx.cfg, &name)
+            api::vm_ip(&ctx.cfg, &name)
         } else {
             None
         };

@@ -1,8 +1,9 @@
 //! `ssh` / `exec` / `keyinstall` / `ip` — everything that needs guest access.
 
+use crate::api;
 use crate::ctx::Ctx;
+use crate::i18n;
 use crate::ssh::ssh_opts;
-use crate::tart;
 use crate::ui;
 use anyhow::{Context as _, Result, bail};
 use std::fs;
@@ -10,9 +11,14 @@ use std::process::Command;
 
 /// `ssh <name>` — interactive login (exec semantics: the exit code passes through).
 pub fn ssh(ctx: &Ctx, raw_name: &str) -> Result<i32> {
-    let name = ctx.norm_name(raw_name);
-    let ip = ctx.require_running(&name)?;
-    let user = ctx.state.get_conf(&name, "SSH_USER", "")?;
+    let name = ctx.normalize_name(raw_name)?;
+    ssh_named(ctx, &name)
+}
+
+/// Variant for callers that already hold the full VM name (compose).
+pub fn ssh_named(ctx: &Ctx, name: &str) -> Result<i32> {
+    let ip = ctx.require_running(name)?;
+    let user = ctx.state.conf_value(name, "SSH_USER", "")?;
     let status = Command::new("ssh")
         .args(ssh_opts(&ctx.state))
         .arg(format!("{user}@{ip}"))
@@ -23,10 +29,14 @@ pub fn ssh(ctx: &Ctx, raw_name: &str) -> Result<i32> {
 
 /// `exec <name> <command...>` — run a command without logging in; BatchMode (key required).
 pub fn exec(ctx: &Ctx, raw_name: &str, command: Vec<String>) -> Result<i32> {
-    let name = ctx.norm_name(raw_name);
-    let ip = ctx.require_running(&name)?;
-    let user = ctx.state.get_conf(&name, "SSH_USER", "")?;
-    // bash parity: `ssh … user@ip "$@"` — an empty list is passed as ""
+    exec_named(ctx, &ctx.normalize_name(raw_name)?, command)
+}
+
+/// Variant for callers that already hold the full VM name (compose).
+pub fn exec_named(ctx: &Ctx, name: &str, command: Vec<String>) -> Result<i32> {
+    let ip = ctx.require_running(name)?;
+    let user = ctx.state.conf_value(name, "SSH_USER", "")?;
+    // `ssh … user@ip "$@"` semantics: an empty list is passed as ""
     let command = if command.is_empty() {
         vec![String::new()]
     } else {
@@ -45,13 +55,18 @@ pub fn exec(ctx: &Ctx, raw_name: &str, command: Vec<String>) -> Result<i32> {
 
 /// `keyinstall <name>` — install the public key into the guest (once, after create+up).
 pub fn keyinstall(ctx: &Ctx, raw_name: &str) -> Result<i32> {
-    let name = ctx.norm_name(raw_name);
+    keyinstall_named(ctx, &ctx.normalize_name(raw_name)?)
+}
+
+/// Variant for callers that already hold the full VM name (compose).
+pub fn keyinstall_named(ctx: &Ctx, name: &str) -> Result<i32> {
+    let name = name.to_string();
     ctx.require_running(&name)?;
     let pub_key = ctx.state.ssh_pub_key();
     if !pub_key.is_file() {
-        bail!("no SSH key. Run: tartctl init");
+        bail!(i18n::t("keyinstall.no_key"));
     }
-    ui::info(format!("installing the SSH key into {name}..."));
+    ui::info(i18n::t_params("keyinstall.starting", &[("name", &name)]));
     // the key is passed inside the command: stdin redirection through the expect
     // spawn never reached ssh
     let pubkey = fs::read_to_string(&pub_key)?.trim_end().to_string();
@@ -59,14 +74,14 @@ pub fn keyinstall(ctx: &Ctx, raw_name: &str) -> Result<i32> {
         "mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '{pubkey}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
     );
     crate::ssh::run_expect_ssh(&ctx.cfg, &ctx.state, &name, &remote)?;
-    ui::info(format!("done. Verify with: tartctl exec {name} 'echo ok'"));
+    ui::info(i18n::t_params("keyinstall.done", &[("name", &name)]));
     Ok(0)
 }
 
 /// `ip <name>` — show the VM IP.
 pub fn ip_cmd(ctx: &Ctx, raw_name: &str) -> Result<i32> {
-    let name = ctx.norm_name(raw_name);
-    let ip = tart::get_ip(&ctx.cfg, &name).unwrap_or_default();
+    let name = ctx.normalize_name(raw_name)?;
+    let ip = api::vm_ip(&ctx.cfg, &name).unwrap_or_default();
     if ip.is_empty() {
         bail!("VM '{name}' is not running or its IP is unavailable");
     }

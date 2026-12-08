@@ -1,13 +1,19 @@
 [package]
-name = "tartctl"
+name = "vmcrate"
 version = "0.1.0"
 edition = "2024"
-description = "tartctl — a Tart VM sandbox manager for safe AI agent work (Rust port of tart-sandbox/sandbox.sh)"
+description = "vmcrate — a VM sandbox manager for safe AI agent work"
+repository = "https://github.com/lkmavi/vmcrate"
 
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 globset = "0.4"
 jiff = "0.2"
+sha2 = "0.10"
 toml = "0.9"
+yaml-rust2 = "0.10"
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 walkdir = "2"

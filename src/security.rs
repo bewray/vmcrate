@@ -1,4 +1,4 @@
-//! Mount security — a faithful port of the sandbox.sh logic.
+//! Mount security — the fail-closed admission logic for host paths.
 //!
 //! Fail closed by design: only explicitly whitelisted paths (ALLOWED_MOUNT_ROOTS)
 //! can be mounted; system zones are always forbidden; secrets inside mounts are
@@ -6,11 +6,81 @@
 
 use crate::config::{Config, SecretPolicy};
 use crate::ui;
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
+
+/// The character whitelist shared by every user-facing token that ends up as
+/// a file name or inside a guest shell snippet: VM names, SSH users, mount
+/// aliases. Alphanumerics plus `_`, `-`, `.`; the first character may not be
+/// `.` or `-` (no dotfiles, no option-like names).
+fn valid_token(name: &str) -> bool {
+    !name.is_empty()
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+/// A VM name becomes a file name under the state dir (`<name>.conf`) and is
+/// interpolated into guest shell snippets (the provision preamble, the
+/// authorized_keys pair tags) — anything outside the whitelist would be a
+/// host path traversal or a guest shell injection. Fail closed at the
+/// boundary: `Ctx::normalize_name` and `create` both call this.
+pub fn check_vm_name(name: &str) -> Result<()> {
+    if name.is_empty() {
+        bail!("VM name is empty");
+    }
+    if name.len() > 128 {
+        bail!("VM name '{name}' is longer than 128 characters");
+    }
+    if !valid_token(name) {
+        bail!(
+            "VM name '{name}': use letters, digits, '_', '-', '.' and start with a letter, digit or '_' (no '/', spaces or quotes)"
+        );
+    }
+    Ok(())
+}
+
+/// SSH_USER becomes the ssh target (`user@ip`) and is interpolated into the
+/// expect script on the host — the same whitelist as VM names.
+pub fn check_ssh_user(user: &str) -> Result<()> {
+    if user.is_empty() {
+        bail!("SSH user is empty");
+    }
+    if user.len() > 64 || !valid_token(user) {
+        bail!(
+            "SSH user '{user}': use letters, digits, '_', '-', '.' (no spaces, quotes or shell characters)"
+        );
+    }
+    Ok(())
+}
+
+/// A .conf value is written as one `KEY=value` line and later consumed by the
+/// ssh/expect layers — a control character (a newline would forge extra conf
+/// keys) is rejected when the value is stored.
+pub fn check_conf_value(field: &str, value: &str) -> Result<()> {
+    if value.chars().any(char::is_control) {
+        bail!("{field}: control characters (including newlines) are not allowed");
+    }
+    Ok(())
+}
+
+/// A mount alias names the shared folder in the guest and becomes a directory
+/// under $STATE_DIR/sync/<vm>/ on the host — the same whitelist as VM names.
+pub fn check_mount_alias(alias: &str) -> Result<()> {
+    if alias.is_empty() {
+        bail!("mount alias is empty");
+    }
+    if alias.len() > 64 || !valid_token(alias) {
+        bail!(
+            "mount alias '{alias}': use letters, digits, '_', '-', '.' (no '/', spaces or quotes)"
+        );
+    }
+    Ok(())
+}
 
 /// Helper/heavy directories we never descend into (the find -prune analogue).
 const PRUNE_DIRS: &[&str] = &[
@@ -33,10 +103,15 @@ const ENV_EXEMPT_SUFFIXES: &[&str] = &[".env.example", ".env.sample", ".env.temp
 
 /// is_mount_allowed() analogue: Ok means allowed, Err means forbidden (the warn is already printed).
 pub fn is_mount_allowed(cfg: &Config, raw: &Path) -> Result<()> {
-    // canonicalize like bash does: p="$(cd "$1" && pwd -P)"
+    // canonicalize before matching: resolves symlinks and `..` first
     let p = match fs::canonicalize(raw) {
         Ok(p) => p,
         Err(_) => {
+            crate::logging::audit(
+                "mount_denied",
+                &raw.to_string_lossy(),
+                "path is not resolvable",
+            );
             return Err(anyhow!(
                 "mounting '{}' is forbidden by the security policy",
                 raw.display()
@@ -53,6 +128,20 @@ pub fn is_mount_allowed(cfg: &Config, raw: &Path) -> Result<()> {
         || zones.prefixes.iter().any(|s| ps.starts_with(s));
     if system_zone {
         ui::warn(format!("path '{ps}' is inside a system zone — denied"));
+        crate::logging::audit("mount_denied", &ps, "system zone");
+        return Err(anyhow!(
+            "mounting '{ps}' is forbidden by the security policy"
+        ));
+    }
+
+    // the secrets storage never travels as a mount — not even a subdirectory
+    let secrets_root = crate::state::State::new(cfg.state_dir.clone()).secrets_root();
+    let secrets_root = fs::canonicalize(&secrets_root).unwrap_or(secrets_root);
+    if ps.starts_with(secrets_root.to_string_lossy().as_ref()) {
+        ui::warn(format!(
+            "path '{ps}' is inside the secrets storage — denied"
+        ));
+        crate::logging::audit("mount_denied", &ps, "secrets storage");
         return Err(anyhow!(
             "mounting '{ps}' is forbidden by the security policy"
         ));
@@ -68,6 +157,7 @@ pub fn is_mount_allowed(cfg: &Config, raw: &Path) -> Result<()> {
         }
         let rs = r.to_string_lossy();
         if ps == rs || ps.starts_with(format!("{rs}/").as_str()) {
+            crate::logging::audit("mount_allowed", &ps, "whitelisted root");
             return Ok(());
         }
     }
@@ -75,6 +165,7 @@ pub fn is_mount_allowed(cfg: &Config, raw: &Path) -> Result<()> {
         "path '{ps}' is outside the ALLOWED_MOUNT_ROOTS whitelist ({}),",
         cfg.allowed_mount_roots_raw
     ));
+    crate::logging::audit("mount_denied", &ps, "outside ALLOWED_MOUNT_ROOTS");
     Err(anyhow!(
         "mounting '{ps}' is forbidden by the security policy"
     ))
@@ -94,8 +185,8 @@ fn build_globset(patterns: &[String]) -> GlobSet {
 /// Recursive scanner for secret-named files and directories (glob names).
 ///
 /// Two modes (Strategy pattern):
-/// - `for_policy_check`: bounded depth, helper dirs pruned — cheap scan that
-///   mirrors the bash `find … -prune` behaviour for the deny/warn policy;
+/// - `for_policy_check`: bounded depth, helper dirs pruned — a cheap scan in
+///   the spirit of `find … -prune` for the deny/warn policy;
 /// - `for_sanitize_copy`: unlimited depth, nothing pruned — a sanitized copy
 ///   must not leak a single secret, even inside `node_modules`.
 pub struct SecretScanner {
@@ -162,7 +253,7 @@ pub fn scan_exclusions(cfg: &Config, p: &Path) -> Vec<PathBuf> {
     SecretScanner::for_sanitize_copy(cfg).scan(p)
 }
 
-/// check_mount_safety() analogue: the bash die behaviour comes back as Err.
+/// A denial comes back as Err; the command prints it and exits.
 pub fn check_mount_safety(cfg: &Config, raw: &Path, force: bool) -> Result<()> {
     if !raw.is_dir() {
         return Err(anyhow!(
@@ -177,7 +268,7 @@ pub fn check_mount_safety(cfg: &Config, raw: &Path, force: bool) -> Result<()> {
     if !findings.is_empty() {
         let mut list = String::new();
         for f in &findings {
-            // shape the list like bash: sed "s|^$p/||;s|^|    - |"
+            // render each finding as "    - <path relative to the mount root>"
             let rel = f.strip_prefix(raw).unwrap_or(f);
             list.push_str(&format!("    - {}\n", rel.display()));
         }
@@ -187,9 +278,23 @@ pub fn check_mount_safety(cfg: &Config, raw: &Path, force: bool) -> Result<()> {
                 raw.display()
             ));
             eprint!("{list}");
+            crate::logging::audit(
+                "mount_allowed",
+                &raw.display().to_string(),
+                &format!(
+                    "secret policy {} ({} findings)",
+                    if force { "force" } else { "warn" },
+                    findings.len()
+                ),
+            );
         } else {
+            crate::logging::audit(
+                "mount_denied",
+                &raw.display().to_string(),
+                &format!("secret policy deny ({} findings)", findings.len()),
+            );
             return Err(anyhow!(
-                "secret files/directories found in '{}' — mounting is denied:\n{}\n  Options: remove the secrets; 'mount add ... --force' (knowing the risk);\n  SECRET_POLICY=warn or custom SECRET_PATTERNS in config.sh",
+                "secret files/directories found in '{}' — mounting is denied:\n{}\n  Options: remove the secrets; 'mount add ... --force' (knowing the risk);\n  VMCRATE_SECRET_POLICY=warn or custom VMCRATE_SECRET_PATTERNS in config.toml",
                 raw.display(),
                 list
             ));
@@ -215,11 +320,15 @@ mod tests {
     use crate::config::split_patterns;
 
     fn test_cfg(roots: &[&str], policy: SecretPolicy) -> Config {
-        let home = std::env::temp_dir().join(format!("tartctl-home-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("vmcrate-home-{}", std::process::id()));
         Config {
             tart_bin: "tart".into(),
+            vetu_bin: "vetu".into(),
+            backend: crate::backends::BackendKind::default(),
+            locale: crate::i18n::Locale::default(),
             vm_name_prefix: "sandbox-".into(),
-            default_image: String::new(),
+            image_macos: String::new(),
+            image_linux: String::new(),
             default_os: "macos".into(),
             default_ssh_user: String::new(),
             default_ssh_password: String::new(),
@@ -243,7 +352,7 @@ mod tests {
         // Test dirs live under ~/Dev (outside system zones) and are removed on drop.
         let base = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
         let dev = Path::new(&base).join("Dev");
-        crate::testutil::TempDir::new(&dev, &format!("tartctl-sec-{tag}"))
+        crate::testutil::TempDir::new(&dev, &format!("vmcrate-sec-{tag}"))
     }
 
     #[test]
@@ -341,6 +450,24 @@ mod tests {
     }
 
     #[test]
+    fn scanner_scans_a_root_named_like_a_helper_dir() {
+        // a project directory may literally be called `target` — the prune
+        // rule applies to nested helper dirs (depth > 0), never to the root
+        let root = tmpdir("scan-root");
+        let proj = root.join("target");
+        fs::create_dir_all(&proj).unwrap();
+        fs::write(proj.join(".env"), "A=1").unwrap();
+        fs::create_dir_all(proj.join("target")).unwrap(); // a nested one IS pruned
+
+        let cfg = test_cfg(&[&root.to_string_lossy()], SecretPolicy::Deny);
+        let found = scan_secrets(&cfg, &proj);
+        assert!(
+            found.iter().any(|p| p.ends_with(".env")),
+            "the root itself must be scanned: {found:?}"
+        );
+    }
+
+    #[test]
     fn policies_deny_warn_force() {
         let root = tmpdir("policy");
         let proj = root.join("proj");
@@ -370,5 +497,94 @@ mod tests {
             check_mount_safety(&deny, Path::new("/etc"), true).is_err(),
             "force does not save it"
         );
+    }
+}
+
+/// The token policy behind every user-facing name that ends up as a file name
+/// or inside a guest shell snippet.
+#[cfg(test)]
+mod token_policy_tests {
+    use super::*;
+
+    #[test]
+    fn vm_names_reject_traversal_and_shell_metacharacters() {
+        for bad in [
+            "",        // empty
+            "../evil", // host path traversal
+            "a/b",     // path separator
+            "/abs",    // absolute path
+            "a b",     // whitespace breaks argv and ssh targets
+            "a'b",     // breaks the single-quoted guest preamble
+            "a\"b",    // breaks the expect Tcl string
+            "a$(id)b", // command substitution
+            "a`id`b",  // command substitution
+            "a;b",     // shell separator
+            "a|b",     // shell pipe
+            ".hidden", // dotfile state entries
+            "-flag",   // option-like name
+        ] {
+            assert!(check_vm_name(bad).is_err(), "must reject '{bad}'");
+        }
+        for good in ["sandbox-dev", "my_proj-2.0", "Web1", "x_1-y.z"] {
+            assert!(check_vm_name(good).is_ok(), "must accept '{good}'");
+        }
+        let long = "a".repeat(129);
+        assert!(
+            check_vm_name(&long).is_err(),
+            "over-long names are rejected"
+        );
+    }
+
+    #[test]
+    fn ssh_user_rejects_injection_into_expect_and_targets() {
+        for bad in [
+            "",
+            "a b",
+            "a;b",
+            "a'b",
+            "a\"b",
+            "a$(id)b",
+            "user@host",
+            "a/b",
+        ] {
+            assert!(check_ssh_user(bad).is_err(), "must reject '{bad}'");
+        }
+        assert!(check_ssh_user("admin").is_ok());
+        assert!(check_ssh_user("deploy_user.v2").is_ok());
+    }
+
+    #[test]
+    fn conf_values_must_be_single_line() {
+        // a newline in a value forges extra KEY=value lines in .conf
+        assert!(check_conf_value("SSH_PASSWORD", "p\nSSH_PASSWORD=evil").is_err());
+        assert!(check_conf_value("SSH_PASSWORD", "p\rInjected=1").is_err());
+        assert!(check_conf_value("SSH_PASSWORD", "p@ss w0rd!\"'[&]").is_ok());
+        assert!(check_conf_value("BASE_IMAGE", "ghcr.io/x/y:latest").is_ok());
+    }
+
+    #[test]
+    fn mount_aliases_reject_traversal() {
+        for bad in ["", ".", "..", "../up", "a/b", "a b", "a\"b", ".hidden"] {
+            assert!(check_mount_alias(bad).is_err(), "must reject '{bad}'");
+        }
+        assert!(check_mount_alias("work").is_ok());
+        assert!(check_mount_alias("my.dir-v2").is_ok());
+    }
+
+    #[test]
+    fn token_length_boundaries_are_exact() {
+        // exactly at the limit is accepted, one more is rejected — the
+        // boundary is part of the contract, not an implementation detail
+        let name128 = "a".repeat(128);
+        assert!(check_vm_name(&name128).is_ok());
+        assert!(check_vm_name(&format!("{name128}a")).is_err());
+
+        let user64 = "u".repeat(64);
+        assert!(check_ssh_user(&user64).is_ok());
+        assert!(check_ssh_user(&format!("{user64}u")).is_err());
+
+        let alias64 = "a".repeat(64);
+        assert!(check_mount_alias(&alias64).is_ok());
+        assert!(check_mount_alias(&format!("{alias64}a")).is_err());
     }
 }
