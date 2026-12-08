@@ -51,13 +51,14 @@ vmcrate exec dev 'uname -m'                  # команда в госте бе
 vmcrate stop dev && vmcrate rm dev -f   # уборка
 ```
 
-Мульти-VM проект — три команды поверх `vmcrate-compose.yaml`:
+Мульти-VM проект — две compose-команды плюс глобальный `ps`:
 
 ```bash
 vmcrate compose up      # порядок по depends_on, ожидание IP — параллельно
-vmcrate ps                 # все песочницы: docker ps (проектные VM — тоже здесь)
 vmcrate compose down    # остановить и удалить всё, почистить ssh-config
 ```
+
+`vmcrate ps` показывает все песочницы (docker ps) — проектные VM тоже здесь.
 
 ## Использование
 

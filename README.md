@@ -51,13 +51,15 @@ vmcrate exec dev 'uname -m'                  # run a command without logging in
 vmcrate stop dev && vmcrate rm dev -f   # clean up
 ```
 
-A multi-VM project is three commands on top of `vmcrate-compose.yaml`:
+A multi-VM project is two compose commands plus the global `ps`:
 
 ```bash
 vmcrate compose up      # depends_on ordering, parallel IP waits
-vmcrate ps                 # все песочницы: docker ps (проектные VM — тоже здесь)
 vmcrate compose down    # stop and remove everything, clean the ssh config
 ```
+
+`vmcrate ps` lists every sandbox (docker ps) — the project VMs are right
+there too.
 
 ## Usage
 
