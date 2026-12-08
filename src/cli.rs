@@ -65,7 +65,7 @@ pub enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
-    /// install the SSH key into the guest (once, after create+up)
+    /// install the SSH key into the guest (once, after create+start)
     Keyinstall { name: String },
     /// VM mounts (defaults to list)
     Mount {
@@ -77,8 +77,6 @@ pub enum Cmd {
     Ip { name: String },
     /// stop the VM
     Stop { name: String },
-    /// stop a running VM and start it again (docker restart); a stopped VM
-    /// is simply started, the window mode is preserved
     /// stop a running VM and start it again (docker restart); a stopped VM is
     /// simply started, the window mode is preserved; --gui/--headless switch
     /// the display mode on the way

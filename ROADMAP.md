@@ -202,7 +202,7 @@ vmcrate compose config               # валидация + эффективна
 vmcrate compose pull                 # пре-пулл образов
 vmcrate compose up [--profile p]... [--vm name]... [--no-provision] [--keep-going]
 vmcrate ps                            # все песочницы (docker ps) — ps внутри compose удалён
-vmcrate compose stop | down          # down = stop + destroy (+ meta, ssh-config)
+vmcrate compose stop | down          # down = stop + rm (+ meta, ssh-config)
 vmcrate compose exec <vm> <cmd>      # делегация в exec
 vmcrate compose logs <vm>            # хвост logs/<vm>.log
 vmcrate compose net status|sync      # 4.2
@@ -378,9 +378,9 @@ Orchard; шифрование секретов на хосте (state dir уже
 > - добавлен `cp` — копирование хост↔гость (docker cp синтаксис
 >   `vm:путь`, 5 из 9 инструментов имеют cp/transfer/copy); гостевой путь
 >   идёт отдельным аргументом scp — без shell, метасимволы инертны;
-> итог: `init create start restart stop rm ps logs info exec ssh cp ip
-> pull sync mount secret provision os net compose build` — 19 глаголов,
-> каждый либо из общего ядра, либо vmcrate-домен.
+> итог: `init create start restart stop rm ps logs info exec ssh keyinstall
+> cp ip pull sync mount secret provision os net compose build` — 23 команды,
+> каждая либо из общего ядра, либо vmcrate-домен.
 >
 > **Дополнение 0.11 — портативность хостов (аудит фактами).** Хост и гость
 > различаются: сегодня macOS-гость и Linux-гость поддержаны, Windows-гость
@@ -424,7 +424,7 @@ Orchard; шифрование секретов на хосте (state dir уже
    `FAKE_*`-переменные для аварийных веток; все argv-контракты нового
    бекенда покрываются тестами на macOS (проверялось этим же способом для
    tart). → **Выполнено** (`VETU_SHIM`, 2 интеграционных теста).
-3. **`backends/vetu.rs`** — реализация трейта `Backend` (18 операций):
+3. **`backends/vetu.rs`** — реализация трейта `Backend` (kind + 18 операций):
    маппинг доменных операций на vetu-глаголы; `build_run_args` — vetu-диалект
    флагов; всё через `crate::api`, команды не меняются вообще.
    → **Выполнено** (run args — только имя; ресурсы через `set`; capability-

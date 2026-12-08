@@ -68,7 +68,7 @@ there too.
 | `create <name> [--os macos\|linux] [--image] [--cpu/--memory/--disk] [--rosetta] [--mount PATH[:ALIAS][:ro][:sanitize]]` | clone the base image into a new VM |
 | `start <name> [--gui]` · `restart [--gui/--headless]` | start · restart (docker restart; the flags switch the display mode) |
 | `ssh <name>` · `exec <name> <cmd…>` | interactive login · run a command without one |
-| `keyinstall <name>` | install the SSH key into the guest (once, after create+up) |
+| `keyinstall <name>` | install the SSH key into the guest (once, after create+start) |
 | `ip <name>` · `ps` · `logs <name>` · `info <name>` | guest IP · all sandboxes · log tail · one VM.s facts · pre-pull an image |
 | `cp <vm>:<path> <path>` · `cp <path> <vm>:<path>` | copy files host↔guest (docker cp syntax) |
 | `stop <name>` · `restart <name>` · `rm <name> [-f]` | stop · restart (docker restart) · remove the VM with its metadata |
@@ -254,7 +254,7 @@ with `ssh_config_sync = false`.
 ## Development
 
 ```bash
-cargo test                       # 113 unit + 61 cli + 16 security (fake tart/rsync/ssh/expect/scp shims)
+cargo test                       # 117 unit + 70 cli + 16 security (fake tart/vetu/rsync/ssh/expect/scp shims)
 cargo test --test security       # the security suite only: sandbox escapes and injections
 VMCRATE_E2E=1 cargo test --test e2e   # a full cycle against the real Tart (outside CI)
 cargo llvm-cov --summary-only    # line coverage ≥85%

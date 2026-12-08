@@ -67,7 +67,7 @@ vmcrate compose down    # остановить и удалить всё, поч�
 | `create <имя> [--os macos\|linux] [--image] [--cpu/--memory/--disk] [--rosetta] [--mount ПУТЬ[:АЛИЯС][:ro][:sanitize]]` | клон базового образа в новую VM |
 | `start <имя> [--gui]` · `restart [--gui/--headless]` | запуск · перезапуск (docker restart; флаги переключают режим экрана) |
 | `ssh <имя>` · `exec <имя> <cmd…>` | интерактивный вход · команда без входа |
-| `keyinstall <имя>` | залить SSH-ключ в гостя (один раз после create+up) |
+| `keyinstall <имя>` | залить SSH-ключ в гостя (один раз после create+start) |
 | `ip <имя>` · `ps` · `logs <имя>` · `info <имя>` | IP гостя · все песочницы · хвост лога · факты одной VM · пре-пул образа |
 | `cp <vm>:<путь> <путь>` · `cp <путь> <vm>:<путь>` | копирование хост↔гость (синтаксис docker cp) |
 | `stop <имя>` · `restart <имя>` · `rm <имя> [-f]` | остановка · перезапуск (docker restart) · удаление VM с метаданными |
@@ -251,7 +251,7 @@ Security-решения дублируются в `$STATE_DIR/logs/audit.log`.
 ## Разработка
 
 ```bash
-cargo test                       # 113 unit + 61 cli + 16 security (шимы tart/rsync/ssh/expect/scp)
+cargo test                       # 117 unit + 70 cli + 16 security (шимы tart/vetu/rsync/ssh/expect/scp)
 cargo test --test security       # только security-сьют: побеги из песочницы и инъекции
 VMCRATE_E2E=1 cargo test --test e2e   # полный цикл на реальном Tart (вне CI)
 cargo llvm-cov --summary-only    # покрытие строк ≥85%
