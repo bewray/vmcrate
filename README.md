@@ -8,8 +8,9 @@ fail-closed security by default.
 
 Highlights:
 
-* Sandboxes on Virtualization.framework: the guest is isolated from the host —
-  the agent only sees what is explicitly mounted.
+* Sandboxes on Virtualization.framework (macOS) and, via the `vetu` backend,
+  Cloud Hypervisor (Linux): the guest is isolated from the host — the agent
+  only sees what is explicitly mounted.
 * Fail-closed security: a mount-root whitelist, system zones always denied, a
   secret scanner, sanitized copies; every decision lands in the audit log.
 * Leak-free secrets: 0600 host storage, scp delivery, values travel through
