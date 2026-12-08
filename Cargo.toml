@@ -1,0 +1,13 @@
+[package]
+name = "tartctl"
+version = "0.1.0"
+edition = "2024"
+description = "tartctl — менеджер Tart VM-песочниц для безопасной работы ИИ-агентов (порт tart-sandbox/sandbox.sh на Rust)"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+globset = "0.4"
+jiff = "0.2"
+toml = "0.9"
+walkdir = "2"
