@@ -1,4 +1,4 @@
-//! `list` — таблица всех песочниц из файлов состояния + честный статус tart.
+//! `list` — a table of all sandboxes from the state files + the honest tart status.
 
 use crate::ctx::Ctx;
 use crate::tart;

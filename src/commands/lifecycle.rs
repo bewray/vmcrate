@@ -1,4 +1,4 @@
-//! `stop` / `destroy` — остановка и удаление VM с метаданными.
+//! `stop` / `destroy` — stopping a VM and deleting it with its metadata.
 
 use crate::ctx::Ctx;
 use crate::tart;
@@ -10,14 +10,14 @@ use std::io::Write;
 pub fn stop(ctx: &Ctx, raw_name: &str) -> Result<i32> {
     let name = ctx.norm_name(raw_name);
     tart::require_tart(&ctx.cfg)?;
-    ui::info(format!("останавливаю {name}..."));
+    ui::info(format!("stopping {name}..."));
     tart::stop_quiet(&ctx.cfg, &name);
     ctx.state.remove_pid(&name);
-    ui::info("остановлена");
+    ui::info("stopped");
     Ok(0)
 }
 
-/// Внутренний останов без логов (для gui/headless-рестартов).
+/// A quiet internal stop (used by the gui/headless restarts).
 pub fn stop_quiet(ctx: &Ctx, name: &str) -> Result<()> {
     tart::require_tart(&ctx.cfg)?;
     tart::stop_quiet(&ctx.cfg, name);
@@ -27,19 +27,19 @@ pub fn stop_quiet(ctx: &Ctx, name: &str) -> Result<()> {
 
 pub fn destroy(ctx: &Ctx, raw_name: Option<String>, force: bool) -> Result<i32> {
     let Some(raw) = raw_name else {
-        bail!("укажи имя VM");
+        bail!("provide a VM name");
     };
     let name = ctx.norm_name(&raw);
     tart::require_tart(&ctx.cfg)?;
     if !force {
-        print!("Удалить VM {name} вместе с диском? [y/N] ");
+        print!("Delete the VM {name} along with its disk? [y/N] ");
         std::io::stdout().flush()?;
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer)?;
-        // bash: [[ "$answer" =~ ^[Yy]$ ]]
+        // the bash check: [[ "$answer" =~ ^[Yy]$ ]]
         let a = answer.trim_end_matches(['\r', '\n']);
         if a != "y" && a != "Y" {
-            ui::info("отменено");
+            ui::info("cancelled");
             return Ok(0);
         }
     }
@@ -48,6 +48,13 @@ pub fn destroy(ctx: &Ctx, raw_name: Option<String>, force: bool) -> Result<i32> 
     let _ = fs::remove_file(ctx.state.conf_file(&name));
     let _ = fs::remove_file(ctx.state.mounts_file(&name));
     ctx.state.remove_pid(&name);
-    ui::info(format!("VM '{name}' удалена"));
+    // the VM sanitized copies are no longer needed; its entry leaves ~/.ssh/config
+    let _ = fs::remove_dir_all(ctx.state.sync_root().join(&name));
+    if ctx.cfg.ssh_config_sync
+        && let Err(e) = crate::sshconfig::rebuild(&ctx.state)
+    {
+        ui::warn(format!("cannot update ~/.ssh/config: {e:#}"));
+    }
+    ui::info(format!("VM '{name}' deleted"));
     Ok(0)
 }

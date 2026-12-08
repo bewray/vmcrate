@@ -1,4 +1,4 @@
-//! `init` — проверка tart + генерация SSH-ключа песочниц.
+//! `init` — verify tart and generate the sandbox SSH key.
 
 use crate::ctx::Ctx;
 use crate::tart;
@@ -18,21 +18,19 @@ pub fn run(ctx: &Ctx) -> Result<i32> {
             .args(["-C", "tart-sandbox"])
             .stdout(Stdio::null())
             .status()
-            .context("не удалось запустить ssh-keygen")?;
+            .context("failed to spawn ssh-keygen")?;
         if !status.success() {
-            bail!("ssh-keygen завершился с ошибкой ({status})");
+            bail!("ssh-keygen failed ({status})");
         }
-        ui::info(format!("сгенерирован SSH-ключ: {}", key.display()));
+        ui::info(format!("SSH key generated: {}", key.display()));
     } else {
-        ui::info(format!("SSH-ключ уже существует: {}", key.display()));
+        ui::info(format!("SSH key already exists: {}", key.display()));
     }
     ui::info(format!(
-        "белый список маунтов: {}",
+        "mount whitelist: {}",
         ctx.cfg.allowed_mount_roots_raw
     ));
-    ui::info(
-        "готово. Дальше: tartctl create <имя> && tartctl up <имя> && tartctl keyinstall <имя>",
-    );
+    ui::info("done. Next: tartctl create <name> && tartctl up <name> && tartctl keyinstall <name>");
     Ok(0)
 }
 

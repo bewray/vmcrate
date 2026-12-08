@@ -1,8 +1,9 @@
-//! `up` — запуск VM в фоне (аналог `nohup tart run … &`) с ожиданием IP.
+//! `up` — start the VM in the background (the `nohup tart run … &` analogue)
+//! and wait for an IP.
 //!
-//! Порядок дословно как в bash: повторная проверка безопасности всех маунтов
-//! перед запуском, tart set для CPU/RAM, сборка аргументов run, отсоединённый
-//! процесс с логом и pid-файлом, ожидание IP, проверка SSH-ключа.
+//! The order mirrors bash exactly: re-check the security policy of every mount
+//! before starting, tart set for CPU/RAM, build the run args, spawn a detached
+//! process with its log and pid file, wait for an IP, probe the SSH key.
 
 use crate::ctx::Ctx;
 use crate::tart;
@@ -18,39 +19,49 @@ pub fn run(ctx: &Ctx, raw_name: &str, gui: bool) -> Result<i32> {
     let state = &ctx.state;
     let name = ctx.norm_name(raw_name);
     tart::require_tart(cfg)?;
-    if !state.conf_file(&name).is_file() {
-        bail!("VM '{name}' не найдена. Сначала: tartctl create {name}");
-    }
+    state.require_vm(&name)?;
 
     let os = state.get_conf(&name, "OS", "macos")?;
     let rosetta = state.get_conf(&name, "ROSETTA", "no")?;
 
-    // CPU/RAM в tart 2.x задаются через tart set (persistent), а не флагами run
+    // in tart 2.x CPU/RAM are set via tart set (persistent), not run flags
     let cpu = state.get_conf(&name, "CPU", "4")?;
     let mem = state.get_conf(&name, "MEMORY_MB", "4096")?;
     tart::set_resources(cfg, &name, &cpu, &mem)?;
 
-    // повторная проверка безопасности всех маунтов перед запуском (die при нарушении)
+    // re-check the security policy of every mount before starting (fail closed)
     let mounts = state.read_mounts(&name);
     for m in &mounts {
         if m.host.is_empty() {
             continue;
         }
-        crate::security::check_mount_safety(cfg, Path::new(&m.host), m.has_flag("force"))?;
+        crate::security::check_mount(cfg, Path::new(&m.host), &m.flags)?;
     }
 
-    let mut args = build_run_args(gui, &os, &rosetta, &mounts);
+    // sanitized mounts: fresh copies before the VM starts (fail closed: an rsync failure aborts the start)
+    for m in &mounts {
+        if m.host.is_empty() || !m.has_flag("sanitize") {
+            continue;
+        }
+        ui::info(format!("syncing the sanitized mount '{}'...", m.alias));
+        crate::sanitize::sync_mount(cfg, state, &name, m)?;
+    }
+
+    let mut args = build_run_args(gui, &os, &rosetta, &mounts, &state.sync_root().join(&name));
     args.push(name.clone());
 
     if tart::vm_running(cfg, &name) {
-        bail!("VM '{name}' уже запущена");
+        bail!("VM '{name}' is already running");
     }
 
-    ui::info(format!("запускаю: {} run {}", cfg.tart_bin, args.join(" ")));
+    ui::info(format!("starting: {} run {}", cfg.tart_bin, args.join(" ")));
     let pid = tart::run_detached(cfg, &args, &state.log_file(&name))?;
     state.write_pid(&name, pid)?;
 
-    ui::info(format!("жду IP (до {}s)...", cfg.ip_wait_seconds));
+    ui::info(format!(
+        "waiting for an IP (up to {}s)...",
+        cfg.ip_wait_seconds
+    ));
     let mut waited = 0u64;
     let mut ip = String::new();
     while waited < cfg.ip_wait_seconds {
@@ -63,35 +74,54 @@ pub fn run(ctx: &Ctx, raw_name: &str, gui: bool) -> Result<i32> {
     }
     if ip.is_empty() {
         ui::warn(format!(
-            "IP не получен — смотри лог: {}",
+            "no IP received — check the log: {}",
             state.log_file(&name).display()
         ));
         return Ok(1);
     }
-    ui::info(format!("VM '{name}' запущена, IP: {ip}"));
+    ui::info(format!("VM '{name}' is running, IP: {ip}"));
+
+    // remember the IP in .conf and refresh the managed ~/.ssh/config block.
+    // The extra IP key is harmless for the bash version: get_conf reads only
+    // the keys it knows.
+    if cfg.ssh_config_sync {
+        let refreshed = state
+            .set_conf_key(&name, "IP", &ip)
+            .and_then(|()| crate::sshconfig::rebuild(state));
+        match refreshed {
+            Ok(true) => ui::info(format!(
+                "updated {}: Host {name}",
+                crate::sshconfig::config_path().display()
+            )),
+            Ok(false) => {}
+            Err(e) => ui::warn(format!("cannot update ~/.ssh/config: {e:#}")),
+        }
+    }
 
     if !ssh_key_works(state, &name, &ip) {
         ui::info(format!(
-            "SSH-ключ ещё не установлен в госте — выполни: tartctl keyinstall {name}"
+            "the SSH key is not installed in the guest yet — run: tartctl keyinstall {name}"
         ));
     }
     Ok(0)
 }
 
-/// Чистая сборка аргументов `tart run` (проверки безопасности делаются до вызова).
-/// Формат tart: --dir=ИМЯ:ХОСТ-ПУТЬ[:ro]; последний аргумент — имя VM.
+/// Pure assembly of the `tart run` arguments (security checks happen before this).
+/// tart format: --dir=NAME:HOST_PATH[:ro]; the last argument is the VM name.
 pub fn build_run_args(
     gui: bool,
     os: &str,
     rosetta: &str,
     mounts: &[crate::state::Mount],
+    vm_sync_root: &Path,
 ) -> Vec<String> {
     let mut args = Vec::new();
     if !gui {
-        args.push("--no-graphics".to_string()); // tart 2.x: флага --headless нет
+        args.push("--no-graphics".to_string()); // tart 2.x has no --headless flag
     }
-    if os == "linux" && rosetta == "yes" {
-        // тип гостя tart определяет сам по конфигу VM (--linux в 2.x нет)
+    let guest = crate::platform::GuestOs::parse(os);
+    if guest == Some(crate::platform::GuestOs::Linux) && rosetta == "yes" {
+        // tart detects the guest type from the VM config itself (--linux is gone in 2.x)
         args.push("--rosetta".to_string());
         args.push("rosetta".to_string());
     }
@@ -99,8 +129,14 @@ pub fn build_run_args(
         if m.host.is_empty() {
             continue;
         }
-        let mut spec = format!("{}:{}", m.alias, m.host);
-        if m.has_flag("ro") {
+        // sanitized: the guest receives the secret-free copy, always read-only
+        let host = if m.has_flag("sanitize") {
+            vm_sync_root.join(&m.alias).to_string_lossy().to_string()
+        } else {
+            m.host.clone()
+        };
+        let mut spec = format!("{}:{}", m.alias, host);
+        if m.has_flag("ro") || m.has_flag("sanitize") {
             spec.push_str(":ro");
         }
         args.push(format!("--dir={spec}"));
@@ -108,7 +144,7 @@ pub fn build_run_args(
     args
 }
 
-/// `ssh -o BatchMode=yes user@ip true` — установлен ли уже ключ в госте.
+/// `ssh -o BatchMode=yes user@ip true` — has the key already been installed in the guest?
 fn ssh_key_works(state: &crate::state::State, name: &str, ip: &str) -> bool {
     let user = state.get_conf(name, "SSH_USER", "").unwrap_or_default();
     Command::new("ssh")
@@ -146,6 +182,7 @@ mod tests {
                 m("/Users/u/Dev/proj", "proj", ""),
                 m("/Users/u/docs", "ref", "ro"),
             ],
+            std::path::Path::new("/sync"),
         );
         assert_eq!(
             args,
@@ -164,8 +201,25 @@ mod tests {
             "linux",
             "yes",
             &[m("/h/x", "x", "ro,force")],
+            std::path::Path::new("/sync"),
         );
-        // force в аргументы не попадает — это флаг политики, не tart
+        // force never reaches the args — it is a policy flag, not a tart one
         assert_eq!(args, vec!["--rosetta", "rosetta", "--dir=x:/h/x:ro"]);
+    }
+
+    #[test]
+    fn run_args_sanitized_mount_uses_copy_ro() {
+        // vm_sync_root = $STATE_DIR/sync/<vm name>; copy = <vm_sync_root>/<alias>
+        let args = crate::commands::up::build_run_args(
+            false,
+            "macos",
+            "no",
+            &[m("/Users/u/Dev/proj", "proj", "sanitize")],
+            std::path::Path::new("/state/sync/sandbox-x"),
+        );
+        assert_eq!(
+            args,
+            vec!["--no-graphics", "--dir=proj:/state/sync/sandbox-x/proj:ro"]
+        );
     }
 }

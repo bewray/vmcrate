@@ -1,8 +1,7 @@
-//! `create` — клон базового образа в новую VM + первичные маунты.
+//! `create` — clone the base image into a new VM + initial mounts.
 
 use crate::ctx::Ctx;
 use crate::security;
-use crate::state::Mount;
 use crate::tart;
 use crate::ui;
 use anyhow::{Result, bail};
@@ -10,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 #[derive(Default)]
-pub struct Opts {
+pub struct CreateOpts {
     pub name: Option<String>,
     pub image: Option<String>,
     pub os: Option<String>,
@@ -18,19 +17,21 @@ pub struct Opts {
     pub pass: Option<String>,
     pub cpu: Option<String>,
     pub memory: Option<String>,
+    pub disk: Option<String>,
+    pub rosetta: bool,
     pub mounts: Vec<String>,
 }
 
-/// Спецификация маунта после разбора "ПУТЬ[:АЛИЯС][:ro]".
-struct Spec {
+/// A mount spec after parsing "PATH[:ALIAS][:ro][:sanitize]".
+struct MountSpec {
     host: String,
     alias: String,
     flags: String,
 }
-pub fn run(ctx: &Ctx, o: Opts) -> Result<i32> {
+pub fn run(ctx: &Ctx, o: CreateOpts) -> Result<i32> {
     let cfg = &ctx.cfg;
     let Some(name) = o.name else {
-        bail!("укажи имя: tartctl create <имя>");
+        bail!("provide a name: tartctl create <name>");
     };
     let name = ctx.norm_name(&name);
     let image = o.image.unwrap_or_else(|| cfg.default_image.clone());
@@ -39,26 +40,40 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<i32> {
     let pass = o.pass.unwrap_or_else(|| cfg.default_ssh_password.clone());
     let cpu = o.cpu.unwrap_or_else(|| cfg.default_cpu.clone());
     let mem = o.memory.unwrap_or_else(|| cfg.default_memory_mb.clone());
+    let disk = o.disk.unwrap_or_else(|| cfg.default_disk_gb.clone());
+    validate_disk_gb(&disk)?;
+    let guest = crate::platform::validate_guest_os(&os)?;
+    let os = guest.as_conf().to_string();
+    if o.rosetta && !guest.supports_rosetta() {
+        ui::warn("--rosetta only makes sense for Linux guests (--os linux) — the flag is ignored");
+    }
     tart::require_tart(cfg)?;
 
-    // разбор и валидация маунтов ДО клонирования — чтобы не оставлять полудохлую VM
+    // parse and validate mounts BEFORE cloning — never leave a half-dead VM
     let specs = parse_mount_specs(&o.mounts)?;
     for s in &specs {
-        check_mount(ctx, s)?;
+        security::check_mount(&ctx.cfg, Path::new(&s.host), &s.flags)?;
     }
 
-    // если это OCI-референс и его нет локально — тянем (образы в реестре сжаты)
+    // an OCI reference missing locally gets pulled (registry images are compressed)
     if image.contains(':') && !tart::vm_exists(cfg, &image)? {
         ui::info(format!(
-            "тяну базовый образ {image} (первый раз может занять время)..."
+            "pulling the base image {image} (the first pull may take a while)..."
         ));
         tart::pull(cfg, &image)?;
     }
 
     if tart::vm_exists(cfg, &name)? {
-        bail!("VM '{name}' уже существует (tart list)");
+        bail!("VM '{name}' already exists (see tart list)");
     }
     tart::clone(cfg, &image, &name)?;
+
+    // the new VM disk size (tart only grows disks — shrinking is reported as a warn)
+    if let Err(e) = tart::set_disk_size(cfg, &name, &disk) {
+        ui::warn(format!(
+            "cannot set the disk size to {disk}GB for '{name}': {e:#} — the VM keeps the base image size"
+        ));
+    }
 
     let mut kv: BTreeMap<String, String> = BTreeMap::new();
     kv.insert("BASE_IMAGE".to_string(), image.clone());
@@ -67,46 +82,59 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<i32> {
     kv.insert("SSH_PASSWORD".to_string(), pass);
     kv.insert("CPU".to_string(), cpu.clone());
     kv.insert("MEMORY_MB".to_string(), mem.clone());
-    kv.insert("CREATED".to_string(), created_now());
+    kv.insert("DISK_GB".to_string(), disk.clone());
+    if o.rosetta && guest == crate::platform::GuestOs::Linux {
+        kv.insert("ROSETTA".to_string(), "yes".to_string());
+    }
+    kv.insert("CREATED".to_string(), created_timestamp());
     ctx.state.write_conf(&name, &kv)?;
-    // пустой файл маунтов (bash: : >"$(mounts_file)")
+    // create the empty mounts file (bash: : >"$(mounts_file)")
     std::fs::write(ctx.state.mounts_file(&name), "")?;
 
     for s in &specs {
-        super::mount::add_mount(ctx, &name, &s.host, Some(&s.alias), &s.flags)?;
+        crate::mounts::add_mount(
+            &ctx.cfg,
+            &ctx.state,
+            &name,
+            &s.host,
+            Some(&s.alias),
+            &s.flags,
+        )?;
     }
 
     ui::info(format!(
-        "создана VM '{name}' из '{image}' (os={os}, cpu={cpu}, mem={mem}MB)"
+        "VM '{name}' created from '{image}' (os={os}, cpu={cpu}, mem={mem}MB, disk={disk}GB)"
     ));
     ui::info(format!(
-        "далее: tartctl up {name}   # маунты добавить: tartctl mount {name} add <папка>"
+        "next: tartctl up {name}   # add mounts with: tartctl mount {name} add <folder>"
     ));
     Ok(0)
 }
 
-/// Разбор --mount ПУТЬ[:АЛИЯС][:ro] (повторяемая опция).
-fn parse_mount_specs(specs: &[String]) -> Result<Vec<Spec>> {
+/// Parse the repeatable `--mount PATH[:ALIAS][:ro][:sanitize]` option.
+fn parse_mount_specs(specs: &[String]) -> Result<Vec<MountSpec>> {
     let mut out = Vec::new();
     for spec in specs {
         if spec.is_empty() {
             continue;
         }
         let mut parts: Vec<&str> = spec.split(':').collect();
-        let mut flags = String::new();
-        if parts.last() == Some(&"ro") {
-            flags = "ro".to_string();
-            parts.pop();
+        let mut flag_tokens: Vec<&str> = Vec::new();
+        while matches!(parts.last(), Some(&"ro") | Some(&"sanitize")) {
+            flag_tokens.insert(0, parts.pop().unwrap());
         }
+        let flags = flag_tokens.join(",");
         let (host, alias) = match parts.len() {
             1 => (parts[0], ""),
             2 => (parts[0], parts[1]),
-            _ => bail!("маунт '{spec}': путь с ':' не поддерживается (формат: ПУТЬ[:АЛИЯС][:ro])"),
+            _ => bail!(
+                "mount '{spec}': ':' in the path is not supported (format: PATH[:ALIAS][:ro][:sanitize])"
+            ),
         };
         if !Path::new(host).is_dir() {
-            bail!("маунт '{host}': путь не существует или не каталог");
+            bail!("mount '{host}': the path does not exist or is not a directory");
         }
-        out.push(Spec {
+        out.push(MountSpec {
             host: host.to_string(),
             alias: alias.to_string(),
             flags,
@@ -115,18 +143,16 @@ fn parse_mount_specs(specs: &[String]) -> Result<Vec<Spec>> {
     Ok(out)
 }
 
-/// Проверка безопасности одного маунта (белый список + секреты, force=0 при create).
-fn check_mount(ctx: &Ctx, s: &Spec) -> Result<()> {
-    let mount = Mount {
-        host: s.host.clone(),
-        alias: s.alias.clone(),
-        flags: s.flags.clone(),
-    };
-    security::check_mount_safety(&ctx.cfg, Path::new(&mount.host), mount.has_flag("force"))
+/// --disk: an integer number of GB (for `tart set --disk-size`).
+fn validate_disk_gb(s: &str) -> Result<()> {
+    if s.is_empty() || !s.chars().all(|c| c.is_ascii_digit()) {
+        bail!("--disk '{s}': expected a size in GB — an integer (e.g. 60)");
+    }
+    Ok(())
 }
 
-/// Аналог `date '+%Y-%m-%d %H:%M:%S'` (локальное время).
-fn created_now() -> String {
+/// CREATED timestamp, same format as `date '+%Y-%m-%d %H:%M:%S'` (local time).
+fn created_timestamp() -> String {
     jiff::Zoned::now().strftime("%Y-%m-%d %H:%M:%S").to_string()
 }
 
@@ -136,7 +162,7 @@ mod tests {
 
     #[test]
     fn mount_spec_parsing() {
-        // пути обязаны существовать — создаём временные
+        // the paths must exist — create temporary ones
         let dir = std::env::temp_dir().join(format!("tartctl-spec-{}", std::process::id()));
         for n in ["a", "b", "c", "d", "e"] {
             std::fs::create_dir_all(dir.join(n)).unwrap();
@@ -155,22 +181,55 @@ mod tests {
         assert_eq!(specs[2].alias, "mnt");
         assert_eq!(specs[2].flags, "ro");
 
-        // только ":ro" без алиаса
+        // ":ro" without an alias
         let ro = parse_mount_specs(&[format!("{}:ro", p("d"))]).unwrap();
         assert_eq!(ro[0].host, p("d"));
         assert_eq!(ro[0].flags, "ro");
 
-        // больше двух ':' — ошибка
+        // more than two ':' — an error
         assert!(parse_mount_specs(&[format!("{}:b:c", p("e"))]).is_err());
-        // несуществующий путь — ошибка
+        // a non-existent path is an error
         assert!(parse_mount_specs(&["/no/such/dir-xyz".to_string()]).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
+    fn mount_spec_sanitize_flag() {
+        let dir = std::env::temp_dir().join(format!("tartctl-spec2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("s");
+        std::fs::create_dir_all(&p).unwrap();
+        let ps = p.to_string_lossy().to_string();
+
+        let specs = parse_mount_specs(&[format!("{ps}:work:sanitize")]).unwrap();
+        assert_eq!(specs[0].alias, "work");
+        assert_eq!(specs[0].flags, "sanitize");
+
+        let specs = parse_mount_specs(&[format!("{ps}:ro:sanitize")]).unwrap();
+        assert_eq!(specs[0].flags, "ro,sanitize");
+
+        // the "sanitize" slot is taken by the flag now; without it everything is as before
+        let specs = parse_mount_specs(&[format!("{ps}:doc")]).unwrap();
+        assert_eq!(specs[0].alias, "doc");
+        assert!(specs[0].flags.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disk_validation() {
+        assert!(validate_disk_gb("60").is_ok());
+        assert!(validate_disk_gb("128").is_ok());
+        assert!(validate_disk_gb("").is_err());
+        assert!(validate_disk_gb("60GB").is_err());
+        assert!(validate_disk_gb("-5").is_err());
+        assert!(validate_disk_gb("6 0").is_err());
+    }
+
+    #[test]
     fn created_format() {
-        // CREATED=2026-12-08 00:18:52 — формат идентичен `date '+%Y-%m-%d %H:%M:%S'`
-        let s = created_now();
+        // CREATED=2026-12-08 00:18:52 — same format as `date '+%Y-%m-%d %H:%M:%S'`
+        let s = created_timestamp();
         assert_eq!(s.len(), 19, "{s}");
         assert_eq!(&s[4..5], "-");
         assert_eq!(&s[10..11], " ");

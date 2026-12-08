@@ -1,4 +1,4 @@
-//! Контекст выполнения: конфиг + состояние + общие хелперы команд.
+//! Execution context: config + state + shared command helpers.
 
 use crate::config::Config;
 use crate::state::State;
@@ -11,7 +11,7 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    /// Загрузка конфига из окружения + создание каталогов состояния (mkdir -p).
+    /// Load the config from the environment and create the state directories (mkdir -p).
     pub fn from_env() -> Result<Self> {
         let cfg = crate::config::load()?;
         let state = State::new(cfg.state_dir.clone());
@@ -19,12 +19,12 @@ impl Ctx {
         Ok(Self { cfg, state })
     }
 
-    /// norm_name: добавляем префикс, если пользователь его не указал.
+    /// norm_name: add the prefix unless the user already typed it.
     pub fn norm_name(&self, raw: &str) -> String {
         self.cfg.norm_name(raw)
     }
 
-    /// require_running(): VM запущена и имеет IP.
+    /// require_running(): the VM must be running and have an IP.
     pub fn require_running(&self, name: &str) -> Result<String> {
         tart::require_running(&self.cfg, name)
     }

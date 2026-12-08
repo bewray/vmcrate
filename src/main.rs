@@ -1,33 +1,46 @@
-//! tartctl — менеджер Tart VM-песочниц для безопасной работы ИИ-агентов.
-//! Порт bash-версии (Infra/tart-sandbox/sandbox.sh) на Rust с полной паритетностью.
+//! tartctl — sandboxed Tart VM manager for AI agents.
+//! Rust port of the bash version (Infra/tart-sandbox/sandbox.sh), full parity.
 
 mod cli;
 mod commands;
 mod config;
 mod ctx;
+mod fsx;
+mod mounts;
+mod platform;
+mod sanitize;
 mod security;
 mod ssh;
+mod sshconfig;
 mod state;
 mod tart;
 mod ui;
 
+#[cfg(test)]
+mod testutil;
+
 use clap::Parser;
 
 fn main() {
+    std::process::exit(run());
+}
+
+/// Returns the process exit code; errors are printed in exactly one place.
+fn run() -> i32 {
     let cmd = cli::Cli::parse().cmd;
     let ctx = match ctx::Ctx::from_env() {
-        Ok(c) => c,
+        Ok(ctx) => ctx,
         Err(e) => {
-            eprintln!("ОШИБКА: {e:#}");
-            std::process::exit(1);
+            eprintln!("ERROR: {e:#}");
+            return 1;
         }
     };
     match commands::dispatch(&ctx, cmd) {
-        // код выхода пробрасывается как в bash (например, `up` без IP возвращает 1)
-        Ok(code) => std::process::exit(code),
+        // the exit code propagates like in bash (e.g. `up` without an IP returns 1)
+        Ok(code) => code,
         Err(e) => {
-            eprintln!("ОШИБКА: {e:#}");
-            std::process::exit(1);
+            eprintln!("ERROR: {e:#}");
+            1
         }
     }
 }

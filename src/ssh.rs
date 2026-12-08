@@ -1,5 +1,5 @@
-//! SSH: опции, интерактивный вход/exec, заливка ключа через системный expect
-//! (как в bash-версии — без sshpass).
+//! SSH: options, interactive login/exec, key installation via the system expect
+//! (same as the bash version — no sshpass).
 
 use crate::config::Config;
 use crate::state::State;
@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-/// Аналог ssh_opts(): -i KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=no
+/// ssh_opts() analogue: -i KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=no
 /// -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
 pub fn ssh_opts(state: &State) -> Vec<String> {
     vec![
@@ -25,8 +25,8 @@ pub fn ssh_opts(state: &State) -> Vec<String> {
     ]
 }
 
-/// Аналог run_expect_ssh(): ssh с автоподстановкой пароля через expect.
-/// Скрипт подаётся на stdin expect — как heredoc в bash; лог_пользователь выключен.
+/// run_expect_ssh() analogue: ssh with password auto-fill via expect.
+/// The script is fed to the expect stdin — like the bash heredoc; log_user is off.
 pub fn run_expect_ssh(cfg: &Config, state: &State, name: &str, remote_cmd: &str) -> Result<()> {
     let ip = get_ip(cfg, name).unwrap_or_default();
     let user = state.get_conf(name, "SSH_USER", "")?;
@@ -47,15 +47,15 @@ pub fn run_expect_ssh(cfg: &Config, state: &State, name: &str, remote_cmd: &str)
     let mut child = Command::new("expect")
         .stdin(Stdio::piped())
         .spawn()
-        .context("не удалось запустить expect (есть в macOS из коробки)")?;
+        .context("failed to spawn expect (bundled with macOS)")?;
     if let Some(mut stdin) = child.stdin.take() {
         stdin
             .write_all(script.as_bytes())
-            .context("не записать скрипт в expect")?;
+            .context("failed to write the script to expect")?;
     }
     let status = child.wait()?;
     if !status.success() {
-        bail!("ssh через expect завершился с ошибкой ({status})");
+        bail!("ssh via expect failed ({status})");
     }
     Ok(())
 }

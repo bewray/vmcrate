@@ -1,4 +1,4 @@
-//! `ssh` / `exec` / `keyinstall` / `ip` — всё, что требует доступа к гостю.
+//! `ssh` / `exec` / `keyinstall` / `ip` — everything that needs guest access.
 
 use crate::ctx::Ctx;
 use crate::ssh::ssh_opts;
@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result, bail};
 use std::fs;
 use std::process::Command;
 
-/// `ssh <имя>` — интерактивный вход (exec-семантика: проброс кода выхода).
+/// `ssh <name>` — interactive login (exec semantics: the exit code passes through).
 pub fn ssh(ctx: &Ctx, raw_name: &str) -> Result<i32> {
     let name = ctx.norm_name(raw_name);
     let ip = ctx.require_running(&name)?;
@@ -17,16 +17,16 @@ pub fn ssh(ctx: &Ctx, raw_name: &str) -> Result<i32> {
         .args(ssh_opts(&ctx.state))
         .arg(format!("{user}@{ip}"))
         .status()
-        .context("не удалось запустить ssh")?;
+        .context("failed to spawn ssh")?;
     Ok(exit_code(&status))
 }
 
-/// `exec <имя> <команда...>` — команда без входа; BatchMode (ключ обязателен).
+/// `exec <name> <command...>` — run a command without logging in; BatchMode (key required).
 pub fn exec(ctx: &Ctx, raw_name: &str, command: Vec<String>) -> Result<i32> {
     let name = ctx.norm_name(raw_name);
     let ip = ctx.require_running(&name)?;
     let user = ctx.state.get_conf(&name, "SSH_USER", "")?;
-    // паритет с bash: `ssh … user@ip "$@"` — пустой список передаётся как ""
+    // bash parity: `ssh … user@ip "$@"` — an empty list is passed as ""
     let command = if command.is_empty() {
         vec![String::new()]
     } else {
@@ -39,35 +39,36 @@ pub fn exec(ctx: &Ctx, raw_name: &str, command: Vec<String>) -> Result<i32> {
         .arg(format!("{user}@{ip}"))
         .args(&command)
         .status()
-        .context("не удалось запустить ssh")?;
+        .context("failed to spawn ssh")?;
     Ok(exit_code(&status))
 }
 
-/// `keyinstall <имя>` — залить публичный ключ в гостя (один раз после create+up).
+/// `keyinstall <name>` — install the public key into the guest (once, after create+up).
 pub fn keyinstall(ctx: &Ctx, raw_name: &str) -> Result<i32> {
     let name = ctx.norm_name(raw_name);
     ctx.require_running(&name)?;
     let pub_key = ctx.state.ssh_pub_key();
     if !pub_key.is_file() {
-        bail!("нет SSH-ключа. Запусти: tartctl init");
+        bail!("no SSH key. Run: tartctl init");
     }
-    ui::info(format!("устанавливаю SSH-ключ в {name}..."));
-    // ключ передаём прямо в команде: stdin-редирект spawn в expect не доходил до ssh
+    ui::info(format!("installing the SSH key into {name}..."));
+    // the key is passed inside the command: stdin redirection through the expect
+    // spawn never reached ssh
     let pubkey = fs::read_to_string(&pub_key)?.trim_end().to_string();
     let remote = format!(
         "mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '{pubkey}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
     );
     crate::ssh::run_expect_ssh(&ctx.cfg, &ctx.state, &name, &remote)?;
-    ui::info(format!("готово. Проверка: tartctl exec {name} 'echo ok'"));
+    ui::info(format!("done. Verify with: tartctl exec {name} 'echo ok'"));
     Ok(0)
 }
 
-/// `ip <имя>` — показать IP VM.
+/// `ip <name>` — show the VM IP.
 pub fn ip_cmd(ctx: &Ctx, raw_name: &str) -> Result<i32> {
     let name = ctx.norm_name(raw_name);
     let ip = tart::get_ip(&ctx.cfg, &name).unwrap_or_default();
     if ip.is_empty() {
-        bail!("VM '{name}' не запущена или IP недоступен");
+        bail!("VM '{name}' is not running or its IP is unavailable");
     }
     println!("{ip}");
     Ok(0)

@@ -1,23 +1,23 @@
-//! Конфигурация tartctl.
+//! tartctl configuration.
 //!
-//! Приоритет источников (от слабого к сильному):
-//!   дефолты → config.toml (~/.config/tartctl/config.toml)
-//!          → config.sh (SANDBOX_CONFIG, иначе ./config.sh — совместимость с bash-версией)
-//!          → переменные окружения SANDBOX_* / TART_BIN (поверх всего).
+//! Source priority (weakest to strongest):
+//!   defaults → config.toml (~/.config/tartctl/config.toml)
+//!          → config.sh (SANDBOX_CONFIG, otherwise ./config.sh — bash compatibility)
+//!          → SANDBOX_* / TART_BIN environment variables (on top of everything).
 //!
-//! Ключи config.sh совпадают с sandbox.sh 1:1; новый формат — TOML с snake_case.
+//! config.sh keys match sandbox.sh 1:1; the new format is snake_case TOML.
 
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-/// Глоб-шаблоны секретов по умолчанию (как в sandbox.sh, через пробел).
+/// Default secret glob patterns (same as sandbox.sh, whitespace separated).
 pub const DEFAULT_SECRET_PATTERNS: &str = ".ssh .aws .gnupg .kube .docker .netrc .npmrc .pypirc \
     .env .env.* .git-credentials .pgpass id_rsa* id_ed25519* id_ecdsa* *.pem *.p12 *.pfx *.ppk \
     *.keystore *.jks *.ovpn credentials* secrets*";
 
-/// Значения по умолчанию — дословно из sandbox.sh.
+/// Default values — verbatim from sandbox.sh.
 const DEF_TART_BIN: &str = "tart";
 const DEF_VM_NAME_PREFIX: &str = "sandbox-";
 const DEF_IMAGE: &str = "ghcr.io/cirruslabs/macos-tahoe-base:latest";
@@ -47,21 +47,21 @@ pub struct Config {
     pub default_ssh_password: String,
     pub default_cpu: String,
     pub default_memory_mb: String,
-    /// Зарезервировано под roadmap-фичу `--disk` (в bash-версии тоже не применяется).
-    #[allow(dead_code)]
     pub default_disk_gb: String,
-    /// Белый список корней маунтов: исходная строка (для сообщений) и разобранные пути.
+    /// Mount whitelist: the raw string (for messages) and the parsed paths.
     pub allowed_mount_roots_raw: String,
     pub allowed_mount_roots: Vec<PathBuf>,
     pub ip_wait_seconds: u64,
     pub secret_patterns: Vec<String>,
     pub secret_policy: SecretPolicy,
     pub secret_scan_depth: usize,
+    /// Auto-update of sandbox Host entries in ~/.ssh/config (SSH_CONFIG_SYNC).
+    pub ssh_config_sync: bool,
     pub state_dir: PathBuf,
 }
 
 impl Config {
-    /// norm_name: добавляем префикс, если пользователь его не указал.
+    /// norm_name: add the prefix unless the user already typed it.
     pub fn norm_name(&self, raw: &str) -> String {
         norm_name(&self.vm_name_prefix, raw)
     }
@@ -75,7 +75,7 @@ pub fn norm_name(prefix: &str, raw: &str) -> String {
     }
 }
 
-/// ALLOWED_MOUNT_ROOTS: корни через ':'.
+/// ALLOWED_MOUNT_ROOTS: roots separated by ':'.
 pub fn split_roots(raw: &str) -> Vec<PathBuf> {
     raw.split(':')
         .filter(|s| !s.is_empty())
@@ -83,14 +83,14 @@ pub fn split_roots(raw: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// SECRET_PATTERNS: глоб-имена через пробел.
+/// SECRET_PATTERNS: glob names separated by whitespace.
 pub fn split_patterns(raw: &str) -> Vec<String> {
     raw.split_whitespace().map(str::to_string).collect()
 }
 
-/// Грубые значения конфига (ещё без типов), заполняются по слоям.
+/// Untyped config values, filled layer by layer.
 #[derive(Default)]
-struct Raw {
+struct RawConfig {
     tart_bin: Option<String>,
     vm_name_prefix: Option<String>,
     default_image: Option<String>,
@@ -105,10 +105,11 @@ struct Raw {
     secret_patterns: Option<String>,
     secret_policy: Option<String>,
     secret_scan_depth: Option<String>,
+    ssh_config_sync: Option<String>,
     state_dir: Option<String>,
 }
 
-impl Raw {
+impl RawConfig {
     fn set_by_key(&mut self, key: &str, val: String) {
         match key {
             "TART_BIN" => self.tart_bin = Some(val),
@@ -125,6 +126,7 @@ impl Raw {
             "SECRET_PATTERNS" => self.secret_patterns = Some(val),
             "SECRET_POLICY" => self.secret_policy = Some(val),
             "SECRET_SCAN_DEPTH" => self.secret_scan_depth = Some(val),
+            "SSH_CONFIG_SYNC" => self.ssh_config_sync = Some(val),
             "SANDBOX_STATE_DIR" => self.state_dir = Some(val),
             _ => {}
         }
@@ -154,6 +156,7 @@ impl Raw {
             "SECRET_PATTERNS",
             "SECRET_POLICY",
             "SECRET_SCAN_DEPTH",
+            "SSH_CONFIG_SYNC",
             "SANDBOX_STATE_DIR",
         ];
         for k in KEYS {
@@ -165,12 +168,12 @@ impl Raw {
 
     fn resolve(self) -> Result<Config> {
         let v = |o: &Option<String>, d: &str| o.clone().unwrap_or_else(|| d.to_string());
-        let home = env::var("HOME").unwrap_or_default();
+        let home = crate::platform::home_dir().to_string_lossy().to_string();
         let roots_raw = v(&self.allowed_mount_roots, &format!("{home}/Dev"));
         let policy = match self.secret_policy.as_deref().unwrap_or(DEF_SECRET_POLICY) {
             "deny" => SecretPolicy::Deny,
             "warn" => SecretPolicy::Warn,
-            other => bail!("SECRET_POLICY='{other}': допустимо deny|warn"),
+            other => bail!("SECRET_POLICY='{other}': must be deny|warn"),
         };
         let ip_wait_str = self
             .ip_wait_seconds
@@ -178,14 +181,23 @@ impl Raw {
             .unwrap_or_else(|| DEF_IP_WAIT_SECONDS.to_string());
         let ip_wait = ip_wait_str
             .parse()
-            .map_err(|_| anyhow::anyhow!("IP_WAIT_SECONDS='{ip_wait_str}': не число"))?;
+            .map_err(|_| anyhow::anyhow!("IP_WAIT_SECONDS='{ip_wait_str}': not a number"))?;
         let depth_str = self
             .secret_scan_depth
             .clone()
             .unwrap_or_else(|| DEF_SECRET_SCAN_DEPTH.to_string());
         let depth = depth_str
             .parse()
-            .map_err(|_| anyhow::anyhow!("SECRET_SCAN_DEPTH='{depth_str}': не число"))?;
+            .map_err(|_| anyhow::anyhow!("SECRET_SCAN_DEPTH='{depth_str}': not a number"))?;
+        let sync_str = self
+            .ssh_config_sync
+            .clone()
+            .unwrap_or_else(|| "yes".to_string());
+        let ssh_config_sync = match sync_str.as_str() {
+            "yes" | "true" | "1" => true,
+            "no" | "false" | "0" => false,
+            other => bail!("SSH_CONFIG_SYNC='{other}': must be yes|no"),
+        };
         Ok(Config {
             tart_bin: v(&self.tart_bin, DEF_TART_BIN),
             vm_name_prefix: v(&self.vm_name_prefix, DEF_VM_NAME_PREFIX),
@@ -202,19 +214,21 @@ impl Raw {
             secret_patterns: split_patterns(&v(&self.secret_patterns, DEFAULT_SECRET_PATTERNS)),
             secret_policy: policy,
             secret_scan_depth: depth,
+            ssh_config_sync,
             state_dir: PathBuf::from(v(&self.state_dir, &format!("{home}/.tart-sandbox"))),
         })
     }
 }
 
-/// Загрузка конфига: SANDBOX_CONFIG (sh) → config.toml → ./config.sh → дефолты → env.
+/// Config loading: SANDBOX_CONFIG (sh) → config.toml → ./config.sh → defaults → env.
 pub fn load() -> Result<Config> {
     let getenv = |k: &str| env::var(k).ok().filter(|v| !v.is_empty());
-    let home = getenv("HOME").unwrap_or_default();
-    let mut raw = Raw::default();
+    let home = crate::platform::home_dir().to_string_lossy().to_string();
+    let mut raw = RawConfig::default();
 
     if let Some(p) = getenv("SANDBOX_CONFIG") {
-        let src = fs::read_to_string(&p).with_context(|| format!("не читаю SANDBOX_CONFIG={p}"))?;
+        let src =
+            fs::read_to_string(&p).with_context(|| format!("cannot read SANDBOX_CONFIG={p}"))?;
         raw.apply_map(&parse_sh(&src, &home));
     } else {
         let mut applied = false;
@@ -223,9 +237,9 @@ pub fn load() -> Result<Config> {
             raw.apply_map(&read_toml(&toml_path)?);
             applied = true;
         }
-        // Совместимость с bash-версией: config.sh в текущем каталоге.
+        // Bash compatibility: config.sh in the current directory.
         if !applied && Path::new("config.sh").is_file() {
-            let src = fs::read_to_string("config.sh").context("не читаю config.sh")?;
+            let src = fs::read_to_string("config.sh").context("cannot read config.sh")?;
             raw.apply_map(&parse_sh(&src, &home));
         }
     }
@@ -234,7 +248,7 @@ pub fn load() -> Result<Config> {
     raw.resolve()
 }
 
-/// Парсер config.sh: строки KEY="value" / KEY=value / KEY='value', $HOME раскрывается.
+/// config.sh parser: KEY="value" / KEY=value / KEY='value' lines, $HOME is expanded.
 pub fn parse_sh(src: &str, home: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for line in src.lines() {
@@ -254,7 +268,7 @@ pub fn parse_sh(src: &str, home: &str) -> BTreeMap<String, String> {
     out
 }
 
-/// Снятие внешних кавычек ("..." или '...'); остаток после закрывающей игнорируется.
+/// Strip the outer quotes ("..." or '...'); anything after the closing quote is ignored.
 fn unquote(v: &str) -> String {
     let b = v.as_bytes();
     if !b.is_empty() && (b[0] == b'"' || b[0] == b'\'') {
@@ -266,15 +280,15 @@ fn unquote(v: &str) -> String {
     v.to_string()
 }
 
-/// Минимальное раскрытие переменных из config.sh: $HOME и ${HOME}.
+/// Minimal config.sh variable expansion: $HOME and ${HOME}.
 fn expand_home(v: &str, home: &str) -> String {
     v.replace("${HOME}", home).replace("$HOME", home)
 }
 
 fn read_toml(p: &Path) -> Result<BTreeMap<String, String>> {
-    let src = fs::read_to_string(p).with_context(|| format!("не читаю {}", p.display()))?;
+    let src = fs::read_to_string(p).with_context(|| format!("cannot read {}", p.display()))?;
     let doc: BTreeMap<String, toml::Value> =
-        toml::from_str(&src).with_context(|| format!("не парсится TOML: {}", p.display()))?;
+        toml::from_str(&src).with_context(|| format!("invalid TOML: {}", p.display()))?;
     let mut out = BTreeMap::new();
     for (k, val) in doc {
         let mut key = k.to_uppercase();
@@ -295,7 +309,7 @@ fn value_to_string(v: toml::Value) -> Option<String> {
         toml::Value::Float(f) => Some(f.to_string()),
         toml::Value::Boolean(b) => Some(b.to_string()),
         toml::Value::Datetime(d) => Some(d.to_string()),
-        // Массивы корней/шаблонов склеиваем тем же разделителем, что и в sh-формате.
+        // Root/pattern arrays are joined with the same separator as the sh format.
         toml::Value::Array(a) => {
             let mut parts = Vec::new();
             for item in a {
@@ -314,11 +328,11 @@ mod tests {
     #[test]
     fn parse_sh_quotes_and_home() {
         let src = r#"
-# комментарий
+# a comment
 DEFAULT_IMAGE="ghcr.io/x/y:latest"
 VM_NAME_PREFIX='sb-'
 DEFAULT_CPU=6
-ALLOWED_MOUNT_ROOTS="$HOME/Dev:/opt/work"   # комментарий в конце
+ALLOWED_MOUNT_ROOTS="$HOME/Dev:/opt/work"   # a trailing comment
 SECRET_POLICY="warn"
 "#;
         let m = parse_sh(src, "/Users/u");
@@ -331,10 +345,10 @@ SECRET_POLICY="warn"
 
     #[test]
     fn defaults_and_env_precedence() {
-        let mut raw = Raw::default();
-        raw.set_by_key("ALLOWED_MOUNT_ROOTS", "/Users/u/Dev".to_string()); // как из config.toml
+        let mut raw = RawConfig::default();
+        raw.set_by_key("ALLOWED_MOUNT_ROOTS", "/Users/u/Dev".to_string()); // as if it came from config.toml
         let getenv = |k: &str| (k == "ALLOWED_MOUNT_ROOTS").then(|| "/data".to_string());
-        raw.apply_env(&getenv); // env поверх всего
+        raw.apply_env(&getenv); // env wins over everything
         let cfg = raw.resolve().unwrap();
         assert_eq!(cfg.allowed_mount_roots_raw, "/data");
         assert_eq!(cfg.tart_bin, "tart");
@@ -358,7 +372,7 @@ SECRET_POLICY="warn"
 
     #[test]
     fn bad_policy_is_error() {
-        let mut raw = Raw::default();
+        let mut raw = RawConfig::default();
         raw.set_by_key("SECRET_POLICY", "whatever".to_string());
         assert!(raw.resolve().is_err());
     }
@@ -373,5 +387,34 @@ SECRET_POLICY="warn"
             .collect::<BTreeMap<_, _>>();
         assert_eq!(strings["ALLOWED_MOUNT_ROOTS"], "/a:/b");
         assert_eq!(strings["IP_WAIT_SECONDS"], "30");
+    }
+
+    #[test]
+    fn toml_keys_map_and_booleans_stringify() {
+        let dir =
+            crate::testutil::TempDir::new(std::path::Path::new(&std::env::temp_dir()), "toml");
+        let f = dir.path().join("c.toml");
+        std::fs::write(
+            &f,
+            "ssh_config_sync = false\nstate_dir = \"/s\"\nip_wait_seconds = 5\n",
+        )
+        .unwrap();
+        let m = read_toml(&f).unwrap();
+        assert_eq!(m["SSH_CONFIG_SYNC"], "false");
+        assert_eq!(m["SANDBOX_STATE_DIR"], "/s");
+        assert_eq!(m["IP_WAIT_SECONDS"], "5");
+    }
+
+    #[test]
+    fn ssh_config_sync_values_and_errors() {
+        let mut raw = RawConfig::default();
+        raw.set_by_key("SSH_CONFIG_SYNC", "maybe".to_string());
+        assert!(raw.resolve().is_err());
+        let mut raw = RawConfig::default();
+        raw.set_by_key("SSH_CONFIG_SYNC", "no".to_string());
+        assert!(!raw.resolve().unwrap().ssh_config_sync);
+        let mut raw = RawConfig::default();
+        raw.set_by_key("SSH_CONFIG_SYNC", "true".to_string());
+        assert!(raw.resolve().unwrap().ssh_config_sync);
     }
 }

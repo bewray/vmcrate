@@ -1,4 +1,4 @@
-//! Реализации команд. Каждая возвращает код выхода (как в bash).
+//! Command implementations. Every command returns an exit code (like bash).
 
 pub mod create;
 pub mod init;
@@ -8,6 +8,7 @@ pub mod mode;
 pub mod mount;
 pub mod pull;
 pub mod remote;
+pub mod sync;
 pub mod up;
 
 use crate::cli::Cmd;
@@ -25,10 +26,12 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> Result<i32> {
             pass,
             cpu,
             memory,
+            disk,
+            rosetta,
             mounts,
         } => create::run(
             ctx,
-            create::Opts {
+            create::CreateOpts {
                 name,
                 image,
                 os,
@@ -36,6 +39,8 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> Result<i32> {
                 pass,
                 cpu,
                 memory,
+                disk,
+                rosetta,
                 mounts,
             },
         ),
@@ -51,5 +56,6 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> Result<i32> {
         Cmd::Destroy { name, force } => lifecycle::destroy(ctx, name, force),
         Cmd::List => list::run(ctx),
         Cmd::Pull { image } => pull::run(ctx, image),
+        Cmd::Sync { name } => sync::run(ctx, &name),
     }
 }

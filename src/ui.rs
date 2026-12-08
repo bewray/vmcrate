@@ -1,13 +1,13 @@
-//! Консольный вывод — дословные аналоги bash-функций info/warn из sandbox.sh.
-//! Префикс сообщений соответствует имени бинарника; ошибки через Result
-//! печатает main в формате "ОШИБКА: ..." (аналог die).
+//! Console output — literal counterparts of the bash info/warn helpers.
+//! The message prefix follows the binary name; errors returned as `Result`
+//! are printed by main as "ERROR: ..." (the die analogue).
 
-/// Аналог `info()`: строка вида "[tartctl] ...".
+/// The info() analogue: prints "[tartctl] ...".
 pub fn info(msg: impl std::fmt::Display) {
     println!("[tartctl] {msg}");
 }
 
-/// Аналог `warn()`: строка вида "[tartctl] ВНИМАНИЕ: ..." в stderr.
+/// The warn() analogue: prints "[tartctl] WARNING: ..." to stderr.
 pub fn warn(msg: impl std::fmt::Display) {
-    eprintln!("[tartctl] ВНИМАНИЕ: {msg}");
+    eprintln!("[tartctl] WARNING: {msg}");
 }

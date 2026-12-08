@@ -1,8 +1,8 @@
-//! Безопасность маунтов — дословный перенос логики sandbox.sh.
+//! Mount security — a faithful port of the sandbox.sh logic.
 //!
-//! Принцип fail closed: монтируется только то, что явно разрешено белым списком
-//! ALLOWED_MOUNT_ROOTS; системные зоны запрещены всегда; секреты в маунтах —
-//! по политике SECRET_POLICY (deny/warn) с возможностью осознанного обхода (--force).
+//! Fail closed by design: only explicitly whitelisted paths (ALLOWED_MOUNT_ROOTS)
+//! can be mounted; system zones are always forbidden; secrets inside mounts are
+//! handled by SECRET_POLICY (deny/warn) with a knowing bypass (--force).
 
 use crate::config::{Config, SecretPolicy};
 use crate::ui;
@@ -12,7 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
-/// Служебные/тяжёлые каталоги, которые не обходим (аналог find -prune).
+/// Helper/heavy directories we never descend into (the find -prune analogue).
 const PRUNE_DIRS: &[&str] = &[
     ".git",
     "node_modules",
@@ -28,42 +28,37 @@ const PRUNE_DIRS: &[&str] = &[
     ".tox",
 ];
 
-/// Системные зоны-префиксы, запрещённые всегда (case "/System"* и т.п. из bash).
-const SYSTEM_PREFIXES: &[&str] = &[
-    "/System", "/Library", "/private", "/etc", "/usr", "/bin", "/sbin", "/var", "/opt",
-];
-
-/// .env.example/.env.sample/.env.template секретом не считаются.
+/// .env.example/.env.sample/.env.template do not count as secrets.
 const ENV_EXEMPT_SUFFIXES: &[&str] = &[".env.example", ".env.sample", ".env.template"];
 
-/// Аналог is_mount_allowed(): Ok — путь разрешён, Err — запрещён (warn уже напечатан).
+/// is_mount_allowed() analogue: Ok means allowed, Err means forbidden (the warn is already printed).
 pub fn is_mount_allowed(cfg: &Config, raw: &Path) -> Result<()> {
-    // p="$(cd "$1" && pwd -P)"
+    // canonicalize like bash does: p="$(cd "$1" && pwd -P)"
     let p = match fs::canonicalize(raw) {
         Ok(p) => p,
         Err(_) => {
             return Err(anyhow!(
-                "монтирование '{}' запрещено политикой безопасности",
+                "mounting '{}' is forbidden by the security policy",
                 raw.display()
             ));
         }
     };
     let ps = p.to_string_lossy();
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::platform::home_dir().to_string_lossy().to_string();
 
-    // жёсткие запреты независимо от белого списка
-    let system_zone = ps == "/"
-        || ps == "/Users"
+    // hard denials that apply regardless of the whitelist
+    let zones = crate::platform::system_zones(crate::platform::detect_host());
+    let system_zone = zones.exact.contains(&ps.as_ref())
         || (!home.is_empty() && ps == home)
-        || SYSTEM_PREFIXES.iter().any(|s| ps.starts_with(s));
+        || zones.prefixes.iter().any(|s| ps.starts_with(s));
     if system_zone {
-        ui::warn(format!("путь '{ps}' попадает в системную зону — запрещено"));
+        ui::warn(format!("path '{ps}' is inside a system zone — denied"));
         return Err(anyhow!(
-            "монтирование '{ps}' запрещено политикой безопасности"
+            "mounting '{ps}' is forbidden by the security policy"
         ));
     }
 
-    // разрешено только из белого списка
+    // allowed only from the whitelist
     for root in &cfg.allowed_mount_roots {
         let Ok(r) = fs::canonicalize(root) else {
             continue;
@@ -77,15 +72,15 @@ pub fn is_mount_allowed(cfg: &Config, raw: &Path) -> Result<()> {
         }
     }
     ui::warn(format!(
-        "путь '{ps}' вне белого списка ALLOWED_MOUNT_ROOTS ({})",
+        "path '{ps}' is outside the ALLOWED_MOUNT_ROOTS whitelist ({}),",
         cfg.allowed_mount_roots_raw
     ));
     Err(anyhow!(
-        "монтирование '{ps}' запрещено политикой безопасности"
+        "mounting '{ps}' is forbidden by the security policy"
     ))
 }
 
-/// Глоб-набор из SECRET_PATTERNS (имена файлов/каталогей).
+/// Build the glob set from SECRET_PATTERNS (file/directory names).
 fn build_globset(patterns: &[String]) -> GlobSet {
     let mut b = GlobSetBuilder::new();
     for pat in patterns {
@@ -93,70 +88,125 @@ fn build_globset(patterns: &[String]) -> GlobSet {
             b.add(g);
         }
     }
-    b.build().expect("глоб-шаблоны секретов")
+    b.build().expect("valid secret glob patterns")
 }
 
-/// Аналог scan_secrets(): рекурсивный поиск секретных файлов/каталогов по глоб-именам.
-pub fn scan_secrets(cfg: &Config, p: &Path) -> Vec<PathBuf> {
-    let gs = build_globset(&cfg.secret_patterns);
-    let mut found = Vec::new();
-    let mut it = WalkDir::new(p)
-        .max_depth(cfg.secret_scan_depth)
-        .follow_links(false)
-        .into_iter();
-    while let Some(entry) = it.next() {
-        let Ok(e) = entry else { continue };
-        let name = e.file_name().to_string_lossy();
-        // prune: служебные каталоги не обходим целиком
-        if e.depth() > 0 && e.file_type().is_dir() && PRUNE_DIRS.contains(&name.as_ref()) {
-            it.skip_current_dir();
-            continue;
-        }
-        if gs.is_match(name.as_ref())
-            && !ENV_EXEMPT_SUFFIXES
-                .iter()
-                .any(|s| e.path().to_string_lossy().ends_with(s))
-        {
-            found.push(e.path().to_path_buf());
+/// Recursive scanner for secret-named files and directories (glob names).
+///
+/// Two modes (Strategy pattern):
+/// - `for_policy_check`: bounded depth, helper dirs pruned — cheap scan that
+///   mirrors the bash `find … -prune` behaviour for the deny/warn policy;
+/// - `for_sanitize_copy`: unlimited depth, nothing pruned — a sanitized copy
+///   must not leak a single secret, even inside `node_modules`.
+pub struct SecretScanner {
+    globset: GlobSet,
+    max_depth: Option<usize>,
+    prune_helper_dirs: bool,
+}
+
+impl SecretScanner {
+    pub fn for_policy_check(cfg: &Config) -> Self {
+        Self {
+            globset: build_globset(&cfg.secret_patterns),
+            max_depth: Some(cfg.secret_scan_depth),
+            prune_helper_dirs: true,
         }
     }
-    found
+
+    pub fn for_sanitize_copy(cfg: &Config) -> Self {
+        Self {
+            globset: build_globset(&cfg.secret_patterns),
+            max_depth: None,
+            prune_helper_dirs: false,
+        }
+    }
+
+    pub fn scan(&self, root: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut walk = WalkDir::new(root).follow_links(false);
+        if let Some(d) = self.max_depth {
+            walk = walk.max_depth(d);
+        }
+        let mut it = walk.into_iter();
+        while let Some(entry) = it.next() {
+            let Ok(e) = entry else { continue };
+            let name = e.file_name().to_string_lossy();
+            // prune: do not descend into helper/heavy directories at all
+            if self.prune_helper_dirs
+                && e.depth() > 0
+                && e.file_type().is_dir()
+                && PRUNE_DIRS.contains(&name.as_ref())
+            {
+                it.skip_current_dir();
+                continue;
+            }
+            if self.globset.is_match(name.as_ref())
+                && !ENV_EXEMPT_SUFFIXES
+                    .iter()
+                    .any(|s| e.path().to_string_lossy().ends_with(s))
+            {
+                found.push(e.path().to_path_buf());
+            }
+        }
+        found
+    }
 }
 
-/// Аналог check_mount_safety(): die-поведение возвращается как Err.
+/// Secrets that must not be mounted (bounded depth, helper dirs pruned).
+pub fn scan_secrets(cfg: &Config, p: &Path) -> Vec<PathBuf> {
+    SecretScanner::for_policy_check(cfg).scan(p)
+}
+
+/// Every secret under the root (unbounded) — rsync exclusions for sanitized copies.
+pub fn scan_exclusions(cfg: &Config, p: &Path) -> Vec<PathBuf> {
+    SecretScanner::for_sanitize_copy(cfg).scan(p)
+}
+
+/// check_mount_safety() analogue: the bash die behaviour comes back as Err.
 pub fn check_mount_safety(cfg: &Config, raw: &Path, force: bool) -> Result<()> {
     if !raw.is_dir() {
         return Err(anyhow!(
-            "путь для монтирования не существует или не каталог: {}",
+            "the mount path does not exist or is not a directory: {}",
             raw.display()
         ));
     }
-    // системные зоны запрещены всегда — force тут не помощник
+    // system zones are always forbidden — force does not help here
     is_mount_allowed(cfg, raw)?;
 
     let findings = scan_secrets(cfg, raw);
     if !findings.is_empty() {
         let mut list = String::new();
         for f in &findings {
-            // sed "s|^$p/||;s|^|    - |"
+            // shape the list like bash: sed "s|^$p/||;s|^|    - |"
             let rel = f.strip_prefix(raw).unwrap_or(f);
             list.push_str(&format!("    - {}\n", rel.display()));
         }
         if force || cfg.secret_policy == SecretPolicy::Warn {
             ui::warn(format!(
-                "в '{}' найдены секреты — ИИ внутри VM получит к ним доступ!",
+                "secrets found in '{}' — the AI inside the VM would get access to them!",
                 raw.display()
             ));
             eprint!("{list}");
         } else {
             return Err(anyhow!(
-                "в '{}' найдены секретные файлы/каталоги — монтирование запрещено:\n{}\n  Варианты: убери секреты из папки; 'mount add ... --force' (осознанный риск);\n  SECRET_POLICY=warn или свой SECRET_PATTERNS в config.sh",
+                "secret files/directories found in '{}' — mounting is denied:\n{}\n  Options: remove the secrets; 'mount add ... --force' (knowing the risk);\n  SECRET_POLICY=warn or custom SECRET_PATTERNS in config.sh",
                 raw.display(),
                 list
             ));
         }
     }
     Ok(())
+}
+
+/// Single decision point for mount admission: a sanitized mount only needs the
+/// whitelist (its secrets are excluded from the copy), everything else goes
+/// through the full deny/warn/force policy.
+pub fn check_mount(cfg: &Config, raw: &Path, flags: &str) -> Result<()> {
+    if flags.split(',').any(|f| f == "sanitize") {
+        is_mount_allowed(cfg, raw)
+    } else {
+        check_mount_safety(cfg, raw, flags.split(',').any(|f| f == "force"))
+    }
 }
 
 #[cfg(test)]
@@ -182,20 +232,18 @@ mod tests {
             secret_patterns: split_patterns(crate::config::DEFAULT_SECRET_PATTERNS),
             secret_policy: policy,
             secret_scan_depth: 4,
+            ssh_config_sync: true,
             state_dir: home,
         }
     }
 
-    fn tmpdir(tag: &str) -> PathBuf {
-        // ВАЖНО: не std::env::temp_dir() — на macOS это /var/folders →
-        // канонизируется в /private/var и попадает в системную зону.
-        // Тестовые каталоги живут в ~/Dev/.tartctl-sec-* (вне системных зон).
+    fn tmpdir(tag: &str) -> crate::testutil::TempDir {
+        // IMPORTANT: never std::env::temp_dir() — on macOS it resolves to /var/folders,
+        // canonicalizes to /private/var and lands in a system zone.
+        // Test dirs live under ~/Dev (outside system zones) and are removed on drop.
         let base = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        let d = PathBuf::from(base)
-            .join("Dev")
-            .join(format!(".tartctl-sec-{tag}-{}", std::process::id()));
-        fs::create_dir_all(&d).unwrap();
-        d
+        let dev = Path::new(&base).join("Dev");
+        crate::testutil::TempDir::new(&dev, &format!("tartctl-sec-{tag}"))
     }
 
     #[test]
@@ -214,7 +262,7 @@ mod tests {
         ] {
             assert!(
                 is_mount_allowed(&cfg, Path::new(p)).is_err(),
-                "должен запрещать: {p}"
+                "must be denied: {p}"
             );
         }
         if let Ok(home) = std::env::var("HOME") {
@@ -230,16 +278,18 @@ mod tests {
         let cfg = test_cfg(&[&root.to_string_lossy()], SecretPolicy::Deny);
         assert!(
             is_mount_allowed(&cfg, &inner).is_ok(),
-            "внутри белого списка"
+            "inside the whitelist"
         );
-        assert!(is_mount_allowed(&cfg, &root).is_ok(), "сам корень разрешён");
+        assert!(
+            is_mount_allowed(&cfg, &root).is_ok(),
+            "the root itself is allowed"
+        );
         assert!(
             is_mount_allowed(&cfg, Path::new("/Users/nobody/else")).is_err(),
-            "вне списка"
+            "outside the whitelist"
         );
-        // хитрый путь не должен проходить по префиксу "/opt"
+        // a tricky path must not slip through via the "/opt" prefix
         assert!(is_mount_allowed(&cfg, Path::new("/optfoo")).is_err());
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -254,7 +304,7 @@ mod tests {
         fs::write(root.join("proj/server.pem"), "x").unwrap();
         fs::write(root.join("proj/.env.example"), "A=1").unwrap();
         fs::write(root.join("proj/node_modules/pkg/key.pem"), "x").unwrap();
-        fs::write(root.join("proj/deep/a/b/c/d/.env"), "A=1").unwrap(); // глубже SECRET_SCAN_DEPTH
+        fs::write(root.join("proj/deep/a/b/c/d/.env"), "A=1").unwrap(); // deeper than SECRET_SCAN_DEPTH
 
         let cfg = test_cfg(&[&root.to_string_lossy()], SecretPolicy::Deny);
         let found = scan_secrets(&cfg, &root.join("proj"));
@@ -274,18 +324,20 @@ mod tests {
         );
         assert!(
             !names.iter().any(|n| n.ends_with(".env.example")),
-            "исключение .env.example"
+            ".env.example must be exempt"
         );
         assert!(
             !names.iter().any(|n| n.contains("node_modules")),
-            "prune node_modules"
+            "node_modules must be pruned"
         );
-        assert!(!names.iter().any(|n| n.contains(".git")), "prune .git");
+        assert!(
+            !names.iter().any(|n| n.contains(".git")),
+            ".git must be pruned"
+        );
         assert!(
             !names.iter().any(|n| n.ends_with("deep/a/b/c/d/.env")),
-            "глубина ограничена"
+            "depth is capped"
         );
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -299,25 +351,24 @@ mod tests {
         let err = check_mount_safety(&deny, &proj, false)
             .unwrap_err()
             .to_string();
-        assert!(err.contains("найдены секретные файлы/каталоги"), "{err}");
+        assert!(err.contains("secret files/directories found"), "{err}");
         assert!(err.contains("mount add ... --force"), "{err}");
 
         assert!(
             check_mount_safety(&deny, &proj, true).is_ok(),
-            "force обходит deny"
+            "force overrides deny"
         );
         let warn = test_cfg(&[&root.to_string_lossy()], SecretPolicy::Warn);
         assert!(
             check_mount_safety(&warn, &proj, false).is_ok(),
-            "warn пропускает"
+            "warn lets it through"
         );
 
-        // не-каталог и системная зона
-        assert!(check_mount_safety(&deny, &root.join("нет-такого"), false).is_err());
+        // a non-directory and a system zone
+        assert!(check_mount_safety(&deny, &root.join("no-such-file"), false).is_err());
         assert!(
             check_mount_safety(&deny, Path::new("/etc"), true).is_err(),
-            "force не спасает"
+            "force does not save it"
         );
-        let _ = fs::remove_dir_all(&root);
     }
 }

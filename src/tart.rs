@@ -1,4 +1,4 @@
-//! Обёртки над CLI tart и определение состояния/режима запущенной VM.
+//! Thin wrappers over the tart CLI plus VM state/mode detection.
 
 use crate::config::Config;
 use anyhow::{Context, Result, bail};
@@ -7,10 +7,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Аналог require_tart(): binary доступна (в PATH или по явному пути).
+/// require_tart() analogue: the binary must exist (in PATH or by explicit path).
 pub fn require_tart(cfg: &Config) -> Result<()> {
     if which(&cfg.tart_bin).is_none() {
-        bail!("Tart не найден. Установи: brew install openai/tools/tart");
+        bail!("Tart not found. Install it: brew install openai/tools/tart");
     }
     Ok(())
 }
@@ -21,7 +21,15 @@ fn which(bin: &str) -> Option<PathBuf> {
         return p.exists().then_some(p);
     }
     let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
+    which_in_paths(bin, std::env::split_paths(&path))
+}
+
+/// PATH scan with an explicit directory list (pure — easy to test).
+fn which_in_paths<I>(bin: &str, dirs: I) -> Option<PathBuf>
+where
+    I: IntoIterator<Item = PathBuf>,
+{
+    for dir in dirs {
         let candidate = dir.join(bin);
         if candidate.is_file() {
             return Some(candidate);
@@ -30,7 +38,7 @@ fn which(bin: &str) -> Option<PathBuf> {
     None
 }
 
-/// Аналог vm_exists_tart(): `tart list --quiet | grep -qx NAME`.
+/// vm_exists_tart() analogue: `tart list --quiet | grep -qx NAME`.
 pub fn vm_exists(cfg: &Config, name: &str) -> Result<bool> {
     Ok(list_quiet(cfg)?.iter().any(|n| n == name))
 }
@@ -39,7 +47,7 @@ pub fn list_quiet(cfg: &Config) -> Result<Vec<String>> {
     let out = Command::new(&cfg.tart_bin)
         .args(["list", "--quiet"])
         .output()
-        .context("не удалось запустить tart list --quiet")?;
+        .context("failed to run tart list --quiet")?;
     Ok(String::from_utf8_lossy(&out.stdout)
         .lines()
         .map(str::trim)
@@ -48,18 +56,18 @@ pub fn list_quiet(cfg: &Config) -> Result<Vec<String>> {
         .collect())
 }
 
-/// Аналог vm_state(): честный статус из `tart list` — tart ip может отдавать
-/// устаревший DHCP-lease после stop. Формат 2.x: Source Name … State (последняя колонка).
+/// vm_state() analogue: the honest status from `tart list` — `tart ip` may
+/// return a stale DHCP lease after stop. 2.x format: Source Name … State (last column).
 pub fn vm_state(cfg: &Config, name: &str) -> Option<String> {
     let out = Command::new(&cfg.tart_bin).arg("list").output().ok()?;
     parse_list_state(&String::from_utf8_lossy(&out.stdout), name)
 }
 
-/// Разбор вывода `tart list` (чистая функция — покрыта тестами).
+/// Parse `tart list` output (a pure function, covered by tests).
 pub fn parse_list_state(out: &str, name: &str) -> Option<String> {
     for (i, line) in out.lines().enumerate() {
         if i == 0 {
-            continue; // заголовок
+            continue; // the header line
         }
         let mut it = line.split_whitespace();
         let _source = it.next()?;
@@ -75,7 +83,7 @@ pub fn vm_running(cfg: &Config, name: &str) -> bool {
     vm_state(cfg, name).as_deref() == Some("running")
 }
 
-/// Аналог get_ip(): stdout `tart ip NAME` или пусто при любой ошибке.
+/// get_ip() analogue: stdout of `tart ip NAME`, or empty on any failure.
 pub fn get_ip(cfg: &Config, name: &str) -> Option<String> {
     let out = Command::new(&cfg.tart_bin)
         .args(["ip", name])
@@ -85,26 +93,26 @@ pub fn get_ip(cfg: &Config, name: &str) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
-/// require_running(): VM должна быть запущена и иметь IP; возвращает IP.
+/// require_running(): the VM must be running and have an IP; returns the IP.
 pub fn require_running(cfg: &Config, name: &str) -> Result<String> {
     if !vm_running(cfg, name) {
-        bail!("VM '{name}' не запущена. Попробуй: tartctl up {name}");
+        bail!("VM '{name}' is not running. Try: tartctl up {name}");
     }
     let ip = get_ip(cfg, name).unwrap_or_default();
     if ip.is_empty() {
-        bail!("VM '{name}' запущена, но IP ещё не получен — подожди пару секунд");
+        bail!("VM '{name}' is running but has no IP yet — wait a few seconds");
     }
     Ok(ip)
 }
 
-/// Режим отображения запущенного инстанса.
+/// Display mode of a running instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunMode {
     Gui,
     Headless,
 }
 
-/// Строки `ps -axo command=`.
+/// Lines of `ps -axo command=`.
 pub fn ps_lines() -> Vec<String> {
     Command::new("ps")
         .args(["-axo", "command="])
@@ -118,8 +126,8 @@ pub fn ps_lines() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Аналог vm_run_mode(): gui | headless | не запущена (None).
-/// Надёжнее догадок по pid-файлу: cmdline живого процесса `tart run … NAME`.
+/// vm_run_mode() analogue: gui | headless | not running (None).
+/// More reliable than guessing from the pid file: the live `tart run … NAME` cmdline.
 pub fn detect_run_mode(state: Option<&str>, ps: &[String], name: &str) -> Option<RunMode> {
     if state != Some("running") {
         return None;
@@ -137,44 +145,58 @@ pub fn detect_run_mode(state: Option<&str>, ps: &[String], name: &str) -> Option
     found
 }
 
-/// Аналог `tart set NAME --cpu N --memory MB` (ресурсы в tart 2.x persistent).
+/// The `tart set NAME --cpu N --memory MB` analogue (resources are persistent in tart 2.x).
 pub fn set_resources(cfg: &Config, name: &str, cpu: &str, memory: &str) -> Result<()> {
     let status = Command::new(&cfg.tart_bin)
         .args(["set", name, "--cpu", cpu, "--memory", memory])
         .stdout(Stdio::null())
         .status()
-        .context("не удалось запустить tart set")?;
+        .context("failed to spawn tart set")?;
     if !status.success() {
-        bail!("tart set {name} завершился с ошибкой ({status})");
+        bail!("tart set {name} failed ({status})");
     }
     Ok(())
 }
 
-/// `tart pull IMAGE` с наследованием stdio (прогресс в терминал).
+/// `tart set NAME --disk-size GB` — the new VM disk size.
+/// tart only grows a disk; shrinking fails (handled in create).
+pub fn set_disk_size(cfg: &Config, name: &str, disk_gb: &str) -> Result<()> {
+    let out = Command::new(&cfg.tart_bin)
+        .args(["set", name, "--disk-size", disk_gb])
+        .output()
+        .context("failed to spawn tart set")?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        bail!("tart set {name} --disk-size {disk_gb}: {}", err.trim());
+    }
+    Ok(())
+}
+
+/// `tart pull IMAGE` with inherited stdio (progress goes to the terminal).
 pub fn pull(cfg: &Config, image: &str) -> Result<()> {
     let status = Command::new(&cfg.tart_bin)
         .args(["pull", image])
         .status()
-        .context("не удалось запустить tart pull")?;
+        .context("failed to spawn tart pull")?;
     if !status.success() {
-        bail!("tart pull {image} завершился с ошибкой ({status})");
+        bail!("tart pull {image} failed ({status})");
     }
     Ok(())
 }
 
-/// `tart clone IMAGE NAME` с наследованием stdio.
+/// `tart clone IMAGE NAME` with inherited stdio.
 pub fn clone(cfg: &Config, image: &str, name: &str) -> Result<()> {
     let status = Command::new(&cfg.tart_bin)
         .args(["clone", image, name])
         .status()
-        .context("не удалось запустить tart clone")?;
+        .context("failed to spawn tart clone")?;
     if !status.success() {
-        bail!("tart clone {image} {name} завершился с ошибкой ({status})");
+        bail!("tart clone {image} {name} failed ({status})");
     }
     Ok(())
 }
 
-/// `tart stop NAME 2>/dev/null || true`
+/// `tart stop NAME 2>/dev/null || true` (best effort).
 pub fn stop_quiet(cfg: &Config, name: &str) {
     let _ = Command::new(&cfg.tart_bin)
         .args(["stop", name])
@@ -182,7 +204,7 @@ pub fn stop_quiet(cfg: &Config, name: &str) {
         .status();
 }
 
-/// `printf 'y\n' | tart delete NAME 2>/dev/null || true`
+/// `printf 'y\n' | tart delete NAME 2>/dev/null || true` (best effort).
 pub fn delete_quiet(cfg: &Config, name: &str) {
     let Ok(mut child) = Command::new(&cfg.tart_bin)
         .args(["delete", name])
@@ -198,10 +220,10 @@ pub fn delete_quiet(cfg: &Config, name: &str) {
     let _ = child.wait();
 }
 
-/// Аналог `nohup tart run … > log 2>&1 &`: отдельная process group (сигналы
-/// терминала не достают), stdout/stderr → лог, pid пишется в .pid файл.
-/// Родитель не ждёт потомка — после выхода tartctl процесс переусыновляется,
-/// зомби не остаётся.
+/// The `nohup tart run … > log 2>&1 &` analogue: an own process group (terminal
+/// signals cannot reach it), stdout/stderr go to the log, the pid lands in the
+/// .pid file. The parent never waits, so the child is re-parented on exit —
+/// no zombies.
 pub fn run_detached(cfg: &Config, args: &[String], log_file: &Path) -> Result<u32> {
     use std::os::unix::process::CommandExt;
     let log = fs::OpenOptions::new()
@@ -209,8 +231,8 @@ pub fn run_detached(cfg: &Config, args: &[String], log_file: &Path) -> Result<u3
         .write(true)
         .truncate(true)
         .open(log_file)
-        .with_context(|| format!("не открыть лог {}", log_file.display()))?;
-    let stderr = log.try_clone().context("не клонировать хендл лога")?;
+        .with_context(|| format!("cannot open the log file {}", log_file.display()))?;
+    let stderr = log.try_clone().context("failed to clone the log handle")?;
     let child = Command::new(&cfg.tart_bin)
         .arg("run") // bash: nohup "$TART_BIN" run "${args[@]}"
         .args(args)
@@ -219,7 +241,7 @@ pub fn run_detached(cfg: &Config, args: &[String], log_file: &Path) -> Result<u3
         .stderr(Stdio::from(stderr))
         .process_group(0)
         .spawn()
-        .with_context(|| format!("не запустить {} run", cfg.tart_bin))?;
+        .with_context(|| format!("failed to spawn {} run", cfg.tart_bin))?;
     Ok(child.id())
 }
 
@@ -229,12 +251,12 @@ mod tests {
 
     const LIST_OUT: &str = "\
 Source Name                                                                                                        Disk  Size  Accessed       State  \n\
-local  sandbox-dev                                                                                                 50 ГБ 32 ГБ 8 часов назад  running\n\
-OCI    ghcr.io/cirruslabs/macos-tahoe-base:latest                                                                  50 ГБ 33 ГБ 10 часов назад stopped\n";
+local  sandbox-dev                                                                                                 50 GB 32 GB 8 hours ago  running\n\
+OCI    ghcr.io/cirruslabs/macos-tahoe-base:latest                                                                  50 GB 33 GB 10 hours ago stopped\n";
 
     #[test]
     fn parse_list_state_matches_bash_awk() {
-        // awk 'NR>1 && $2==n {print $NF}'
+        // bash equivalent: awk 'NR>1 && $2==n {print $NF}'
         assert_eq!(
             parse_list_state(LIST_OUT, "sandbox-dev").as_deref(),
             Some("running")
@@ -247,8 +269,35 @@ OCI    ghcr.io/cirruslabs/macos-tahoe-base:latest                               
     }
 
     #[test]
+    fn which_scans_explicit_dirs_in_order() {
+        let dir =
+            crate::testutil::TempDir::new(std::path::Path::new(&std::env::temp_dir()), "which");
+        let first = dir.join("first");
+        let second = dir.join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let shim = first.join("tart");
+        std::fs::write(&shim, "#!/bin/bash\n").unwrap();
+
+        let dirs = [first.clone(), second.clone()];
+        let found = which_in_paths("tart", dirs.to_vec());
+        assert_eq!(found.as_deref(), Some(shim.as_path()));
+
+        // a directory earlier in the list without the binary is skipped
+        std::fs::remove_file(&shim).unwrap();
+        let shim2 = second.join("tart");
+        std::fs::write(&shim2, "#!/bin/bash\n").unwrap();
+        let found2 = which_in_paths("tart", dirs.to_vec());
+        assert_eq!(found2.as_deref(), Some(shim2.as_path()));
+
+        // nothing found → None
+        let missing = which_in_paths("definitely-missing-bin", dirs.to_vec());
+        assert_eq!(missing, None);
+    }
+
+    #[test]
     fn run_mode_from_ps() {
-        // реальный cmdline: флаги перед именем, имя — последнее слово
+        // a real cmdline: flags before the name, the name is the last word
         let ps = vec![
             "tmux client".to_string(),
             "/Applications/tart.app/Contents/MacOS/tart run --no-graphics sandbox-dev".to_string(),
@@ -264,10 +313,10 @@ OCI    ghcr.io/cirruslabs/macos-tahoe-base:latest                               
             Some(RunMode::Gui)
         );
 
-        // не запущена — режим не определяется, даже если мусор в ps
+        // not running — no mode, even with noise in ps
         assert_eq!(detect_run_mode(Some("stopped"), &ps, "sandbox-dev"), None);
 
-        // последнее совпадение побеждает (как END-блок awk)
+        // the last match wins (like the awk END block)
         let ps_mixed = vec![ps[0].clone(), ps_gui[0].clone(), ps[1].clone()];
         assert_eq!(
             detect_run_mode(Some("running"), &ps_mixed, "sandbox-dev"),

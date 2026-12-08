@@ -1,4 +1,4 @@
-//! Определение CLI: зеркало всех 15 команд sandbox.sh.
+//! CLI definition: a mirror of the sandbox.sh command surface.
 
 use clap::{Parser, Subcommand};
 
@@ -6,7 +6,7 @@ use clap::{Parser, Subcommand};
 #[command(
     name = "tartctl",
     version,
-    about = "tartctl — управление Tart VM-песочницами для безопасной работы ИИ"
+    about = "tartctl — manage Tart VM sandboxes for safe AI agent work"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -15,18 +15,18 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Cmd {
-    /// проверка tart + генерация SSH-ключа
+    /// verify tart and generate the sandbox SSH key
     Init,
-    /// клонировать базовый образ в новую VM
+    /// clone the base image into a new VM
     Create {
         name: Option<String>,
-        /// OCI-образ | локальное имя (по умолчанию из конфига)
+        /// OCI image or local name (default comes from config)
         #[arg(long)]
         image: Option<String>,
-        /// macos | linux (влияет на флаги запуска)
+        /// macos | linux (windows is reserved for a future backend)
         #[arg(long)]
         os: Option<String>,
-        /// SSH-доступ к гостю
+        /// guest SSH credentials
         #[arg(long)]
         user: Option<String>,
         #[arg(long)]
@@ -35,71 +35,82 @@ pub enum Cmd {
         cpu: Option<String>,
         #[arg(long)]
         memory: Option<String>,
-        /// маунт ПУТЬ[:АЛИЯС][:ro] — можно указывать несколько раз
+        /// new VM disk size in GB (tart can only grow a disk)
+        #[arg(long)]
+        disk: Option<String>,
+        /// Rosetta for Linux guests (x86_64 binaries on ARM)
+        #[arg(long)]
+        rosetta: bool,
+        /// mount PATH[:ALIAS][:ro][:sanitize], repeatable
         #[arg(long = "mount")]
         mounts: Vec<String>,
     },
-    /// запустить VM (headless; --gui откроет окно), ждать IP
+    /// start the VM in the background (headless; --gui opens a window) and wait for an IP
     Up {
         name: String,
         #[arg(long)]
         gui: bool,
     },
-    /// открыть окно VM (если работает headless — перезапустит)
+    /// open the VM window (a headless instance is restarted)
     Gui { name: String },
-    /// переключить VM в фоновый режим без окна
+    /// switch the VM back to the windowless background mode
     Headless { name: String },
-    /// интерактивный SSH в VM
+    /// interactive SSH session into the VM
     Ssh { name: String },
-    /// выполнить команду в VM по SSH
+    /// run a command in the VM over SSH
     Exec {
         name: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
-    /// залить SSH-ключ в гостя (после create+up)
+    /// install the SSH key into the guest (once, after create+up)
     Keyinstall { name: String },
-    /// маунты VM (по умолчанию — list)
+    /// VM mounts (defaults to list)
     Mount {
         name: String,
         #[command(subcommand)]
         action: Option<MountAction>,
     },
-    /// показать IP VM
+    /// show the VM IP
     Ip { name: String },
-    /// остановить VM
+    /// stop the VM
     Stop { name: String },
-    /// удалить VM и её метаданные
+    /// delete the VM and its metadata
     Destroy {
         name: Option<String>,
-        /// без вопроса подтверждения
+        /// skip the confirmation prompt
         #[arg(short = 'f', long)]
         force: bool,
     },
-    /// список песочниц
+    /// list all sandboxes
     #[command(alias = "ls")]
     List,
-    /// скачать базовый образ в локальный кеш
+    /// download a base image into the local cache
     Pull { image: Option<String> },
+    /// refresh the sanitized mount copies of a VM
+    Sync { name: String },
 }
 
 #[derive(Subcommand)]
 pub enum MountAction {
-    /// добавить маунт (нужен рестарт VM)
+    /// add a mount (applied on the next VM start)
     Add {
-        /// хост-путь
+        /// host path
         host: String,
-        /// имя маунта в госте (по умолчанию — имя каталога)
+        /// mount name in the guest (defaults to the directory name)
         alias: Option<String>,
-        /// только чтение (нативная опция tart)
+        /// read-only (a native tart option)
         #[arg(long)]
         ro: bool,
-        /// осознанный обход запрета секретов
+        /// knowingly bypass the secret ban
         #[arg(long)]
         force: bool,
+        /// rsync a secret-free copy instead of mounting the original (the guest sees :ro)
+        #[arg(long)]
+        sanitize: bool,
     },
-    /// показать маунты
+    /// show mounts
     List,
-    /// убрать маунт по хост-пути
+    /// remove a mount by host path
     Remove { host: String },
 }

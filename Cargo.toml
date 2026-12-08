@@ -2,7 +2,7 @@
 name = "tartctl"
 version = "0.1.0"
 edition = "2024"
-description = "tartctl — менеджер Tart VM-песочниц для безопасной работы ИИ-агентов (порт tart-sandbox/sandbox.sh на Rust)"
+description = "tartctl — a Tart VM sandbox manager for safe AI agent work (Rust port of tart-sandbox/sandbox.sh)"
 
 [dependencies]
 anyhow = "1"

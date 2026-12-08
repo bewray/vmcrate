@@ -30,9 +30,10 @@ tartctl stop dev && tartctl destroy dev -f    # уборка
 ## Команды (полный паритет с sandbox.sh)
 
 `init`, `create <имя> [--image] [--os] [--user/--pass] [--cpu/--memory]
-[--mount ПУТЬ[:АЛИЯС][:ro]]`, `up <имя> [--gui]`, `gui`, `headless`, `ssh`,
-`exec`, `keyinstall`, `mount <имя> add|list|remove`, `ip`, `stop`,
-`destroy [-f]`, `list` (`ls`), `pull`.
+[--disk GB] [--rosetta] [--mount ПУТЬ[:АЛИЯС][:ro][:sanitize]]`, `up <имя>
+[--gui]`, `gui`, `headless`, `ssh`, `exec`, `keyinstall`, `mount <имя>
+add|list|remove` (`add` понимает `--ro`, `--force`, `--sanitize`), `sync`,
+`ip`, `stop`, `destroy [-f]`, `list` (`ls`), `pull`.
 
 ## Безопасность (fail closed)
 
@@ -46,6 +47,13 @@ tartctl stop dev && tartctl destroy dev -f    # уборка
   `mount add --force`; `.env.example` секретом не считается, служебные
   каталоги (`.git`, `node_modules`, …) не сканируются, глубина —
   `SECRET_SCAN_DEPTH`;
+- **sanitized-маунты**: `mount add <путь> [имя] --sanitize` (или
+  `create --mount ПУТЬ:АЛИЯС:sanitize`) не отдаёт гостю оригинал, а строит
+  rsync-копию в `~/.tart-sandbox/sync/<имя>/<алиас>/` **без секретов** —
+  секреты не запрещают маунт, а исключаются из копии (полный обход, без лимита
+  глубины и без пропуска служебных каталогов). В госте копия всегда read-only,
+  изменения в оригинал не переносятся; освежить — `tartctl sync <имя>`
+  (копия также перестраивается при каждом `up`; rsync упал — запуск отменяется);
 - **повторная проверка всех маунтов при каждом `up`.**
 
 ## Конфигурация
@@ -64,10 +72,12 @@ default_ssh_user = "admin"
 default_ssh_password = "admin"
 default_cpu = 4
 default_memory_mb = 4096
+default_disk_gb = 60           # размер диска новой VM (только увеличение)
 allowed_mount_roots = ["/Users/you/Dev"]   # или строка "~/Dev:/work" через ':'
 ip_wait_seconds = 180
 secret_policy = "deny"         # deny | warn
 secret_scan_depth = 4
+ssh_config_sync = true         # обновлять ~/.ssh/config при up/destroy
 state_dir = "/Users/you/.tart-sandbox"
 ```
 
@@ -77,30 +87,72 @@ state_dir = "/Users/you/.tart-sandbox"
 
 ```text
 ~/.tart-sandbox/
-├── <имя>.conf                  # KEY=value (BASE_IMAGE, OS, SSH_*, CPU, …)
-├── <имя>.mounts                # host<TAB>алиас[<TAB>флаги]
+├── <имя>.conf                  # KEY=value (BASE_IMAGE, OS, SSH_*, CPU, DISK_GB, ROSETTA, IP, …)
+├── <имя>.mounts                # host<TAB>алиас[<TAB>флаги] (ro, force, sanitize)
 ├── <имя>.pid                   # pid процесса tart run
 ├── logs/<имя>.log              # вывод tart run
+├── sync/<имя>/<алиас>/         # sanitized-копии маунтов (без секретов)
 └── id_ed25519_sandbox(.pub)    # SSH-ключ всех песочниц
 ```
 
+Плюс управляемый блок `# BEGIN/END tartctl-managed` в `~/.ssh/config`:
+`Host <имя>` → IP, User, IdentityFile песочниц. Обновляется при каждом
+успешном `up` (запись `ssh sandbox-dev` работает из любого терминала),
+убирается при `destroy`; всё вне блока не трогается. Отключается
+`SSH_CONFIG_SYNC=no` / `ssh_config_sync = false`.
+
 ## Отличия от bash-версии
 
-- префикс сообщений `[tartctl]` вместо `[sandbox]`;
+- префикс сообщений `[tartctl]` вместо `[sandbox]`; весь вывод CLI — на
+  английском (bash-версия выводит по-русски);
 - `tart run` запускается через собственную process group (аналог `nohup … &`),
   без зомби; режим gui/headless определяется по cmdline живого процесса — так же;
 - конфиг опционально в TOML; `config.sh` полностью поддерживается;
-- roadmap bash-версии (`--disk`, rosetta-флаг в `create`, sanitized mount,
-  ssh-config sync) не реализован — сначала паритет (`ROSETTA` в `.conf`
-  подхватывается при `up`, как и раньше).
+- roadmap bash-версии реализован: `--disk` при `create` (через
+  `tart set --disk-size`; tart умеет только увеличивать диск), `--rosetta`
+  при `create` (для `--os linux`; в `.conf` пишется `ROSETTA=yes`),
+  sanitized-маунты с командой `sync`, автообновление `~/.ssh/config`.
+  В `.conf` добавляются ключи `DISK_GB` и `IP` — bash-версия их молча
+  игнорирует, VM остаются взаимозаменяемыми;
+- bash-референс заморожен (снапшот без изменений: `/tmp/tart-sandbox`).
+
+## Платформенный слой
+
+Весь OS-специфичный код собран в `src/platform.rs` — единственный шов для
+будущих бэкендов и гостей:
+
+- `GuestOs` — macos | linux; **windows** зарезервирован: тип и валидация есть,
+  но `tartctl create --os windows` падает с понятной ошибкой «not supported
+  yet», пока не появится бэкенд;
+- `HostOs` + `system_zones(host)` — системные зоны запрета маунтов по хосту
+  (`/System`, `/Library`, … для macOS; `C:\Windows`, `C:\Program Files`, …
+  для Windows; `/etc`, `/boot`, … для Linux);
+- `home_dir()` — `$HOME` или `%USERPROFILE%` (конфиг, ssh-config, state dir);
+- гостевые пути маунтов по типу гостя: `/Volumes/My Shared Files/<имя>` для
+  macOS-гостей, `/mnt/shared/<имя>` для Linux (раньше сообщение всегда
+  показывало macOS-путь), `Z:\` — provisional для Windows.
+
+Ничего OS-специфичного вне этого модуля — команды и домен не хардкодят пути.
+
+## Инфраструктура тестов
+
+- Тесты полностью чистят за собой: unit-тесты используют `crate::testutil::TempDir`
+  (удаление в `Drop` — срабатывает даже при панике), интеграционные — `Env::drop`.
+  После прогона не остаётся ни файлов, ни процессов.
+- Интеграционные тесты шлют вызовы в шимы по `TART_BIN`; `ssh`/`expect` подменяются
+  через `fakebin` в `PATH`.
 
 ## Разработка
 
 ```bash
-cargo nextest run          # 15 unit + 11 интеграционных (подменный tart-шим)
+cargo nextest run          # 34 unit + 27 интеграционных (шимы tart/rsync/ssh/expect)
+cargo llvm-cov --summary-only   # покрытие строк ≥85% (сейчас ~93%)
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```
+
+Приходящим из Go: разбор архитектуры и кода с параллелями к Go —
+[ARCHITECTURE.md](ARCHITECTURE.md).
 
 Интеграционные тесты не требуют ни реального Tart, ни сети: подменный `tart`
 (шим на bash) подставляется через `TART_BIN`, `ssh` — через PATH.
