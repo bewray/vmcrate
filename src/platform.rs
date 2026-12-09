@@ -138,7 +138,7 @@ pub fn home_dir() -> PathBuf {
 /// The `ps` argument style differs per host OS: BSD (macOS) vs procps (Linux).
 pub fn ps_cmd_args() -> &'static [&'static str] {
     match detect_host() {
-        HostOs::Macos => &["-axo", "command="],
+        HostOs::Macos => &["-ww", "-axo", "command="],
         HostOs::Linux | HostOs::Windows | HostOs::Other => &["-eo", "args="],
     }
 }
