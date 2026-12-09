@@ -3,7 +3,7 @@ name = "vmcrate"
 version = "0.1.0"
 edition = "2024"
 description = "vmcrate — a VM sandbox manager for safe AI agent work"
-repository = "https://github.com/lkmavi/vmcrate"
+repository = "https://github.com/bewray/vmcrate"
 
 [dependencies]
 anyhow = "1"
