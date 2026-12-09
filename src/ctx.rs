@@ -14,7 +14,9 @@ impl Ctx {
     /// Load the config from the environment and create the state directories (mkdir -p).
     pub fn from_env() -> Result<Self> {
         let cfg = crate::config::load()?;
-        let state = State::new(cfg.state_dir.clone());
+        // the prefix travels with the state: the "VM not found" error quotes
+        // the short name the user typed, so it needs the configured prefix
+        let state = State::with_prefix(cfg.state_dir.clone(), &cfg.vm_name_prefix);
         state.ensure()?;
         Ok(Self { cfg, state })
     }

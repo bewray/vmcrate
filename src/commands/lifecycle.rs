@@ -10,7 +10,23 @@ use std::fs;
 use std::io::Write;
 
 pub fn stop(ctx: &Ctx, raw_name: &str) -> Result<i32> {
-    stop_named(ctx, &ctx.normalize_name(raw_name)?)
+    let name = ctx.normalize_name(raw_name)?;
+    // the backend gate stays first: a missing binary is the more fundamental
+    // failure and must not be masked by a not-found message
+    api::require_backend(&ctx.cfg)?;
+    require_known(ctx, &name)?;
+    stop_named(ctx, &name)
+}
+
+/// The CLI commands address a VM by the name the user typed; when neither the
+/// state nor the backend knows it, fail with the canonical not-found error.
+/// Compose manages its own name set through the *_named variants, so a
+/// partially created project can still be stopped/torn down.
+fn require_known(ctx: &Ctx, name: &str) -> Result<()> {
+    if ctx.state.conf_file(name).is_file() || api::vm_exists(&ctx.cfg, name).unwrap_or(false) {
+        return Ok(());
+    }
+    Err(ctx.state.not_found_error(name))
 }
 
 /// Variant for callers that already hold the full VM name (compose).
@@ -36,13 +52,25 @@ pub fn rm(ctx: &Ctx, raw_name: Option<String>, force: bool) -> Result<i32> {
     let Some(raw) = raw_name else {
         bail!("provide a VM name");
     };
-    rm_named(ctx, &ctx.normalize_name(&raw)?, force)
+    let name = ctx.normalize_name(&raw)?;
+    api::require_backend(&ctx.cfg)?;
+    require_known(ctx, &name)?;
+    rm_named(ctx, &name, force)
 }
 
 /// Variant for callers that already hold the full VM name (compose).
 pub fn rm_named(ctx: &Ctx, name: &str, force: bool) -> Result<i32> {
     let name = name.to_string();
     api::require_backend(&ctx.cfg)?;
+    // a removed clone source does not break existing clones (tart clones are
+    // independent copies), but the user should know new ones need the image
+    let dependents = ctx.state.image_dependents(&name);
+    if !dependents.is_empty() {
+        ui::warn(i18n::t_params(
+            "rm.dependents",
+            &[("name", &name), ("names", &dependents.join(", "))],
+        ));
+    }
     if !force {
         print!("{}", i18n::t_params("rm.confirm", &[("name", &name)]));
         std::io::stdout().flush()?;

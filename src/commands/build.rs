@@ -54,7 +54,7 @@ pub fn build_recipe(ctx: &Ctx, recipe: &Recipe, tag: &str) -> Result<()> {
     // injection surface as `create` (the recipe may come from any Sandboxfile)
     crate::security::check_vm_name(tag)?;
     if crate::api::vm_exists(&ctx.cfg, tag)? {
-        bail!("image '{tag}' already exists — destroy it first: vmcrate destroy {tag} -f");
+        bail!("image '{tag}' already exists — remove it first: vmcrate rm {tag} -f");
     }
     ui::info(format!(
         "building image '{tag}' from {} ({} step(s))...",

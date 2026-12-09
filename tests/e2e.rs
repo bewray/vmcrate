@@ -104,9 +104,13 @@ impl E2e {
         );
     }
 
-    /// The raw `tart all` state column for our VM (the honest source).
+    /// The raw `tart list` state column for our VM (the honest source; the
+    /// same shape the tart backend parses: Source Name … State).
     fn real_tart_state(&self) -> String {
-        let out = Command::new("tart").arg("ps").output().expect("tart all");
+        let out = Command::new("tart")
+            .arg("list")
+            .output()
+            .expect("tart list");
         String::from_utf8_lossy(&out.stdout)
             .lines()
             .skip(1)

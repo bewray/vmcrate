@@ -137,6 +137,18 @@ fn lookup(locale: Locale, key: &str) -> Option<&'static str> {
         (Locale::Ru, "create.next_hint") => Some(
             "далее: vmcrate start %name%   # маунты добавляются: vmcrate mount %name% add <folder>",
         ),
+        (Locale::En, "create.prefix_note") => {
+            Some("creating VM '%name%' (short name '%raw%' + the '%prefix%' prefix)")
+        }
+        (Locale::Ru, "create.prefix_note") => {
+            Some("создаю VM '%name%' (короткое имя '%raw%' + префикс '%prefix%')")
+        }
+        (Locale::En, "create.base_kept") => Some(
+            "the base image '%image%' is kept — 'vmcrate rm %name%' removes only this clone (tart clones are independent copies)",
+        ),
+        (Locale::Ru, "create.base_kept") => Some(
+            "базовый образ '%image%' остаётся на месте — 'vmcrate rm %name%' удаляет только этот клон (клоны tart независимы)",
+        ),
 
         // — up —
         (Locale::En, "start.syncing_sanitized") => Some("syncing the sanitized mount '%alias%'..."),
@@ -175,6 +187,12 @@ fn lookup(locale: Locale, key: &str) -> Option<&'static str> {
         (Locale::Ru, "rm.cancelled") => Some("отменено"),
         (Locale::En, "rm.done") => Some("VM '%name%' deleted"),
         (Locale::Ru, "rm.done") => Some("VM '%name%' удалена"),
+        (Locale::En, "rm.dependents") => Some(
+            "note: '%name%' is the base image of: %names% — existing clones keep working (independent copies), but new clones will need this image",
+        ),
+        (Locale::Ru, "rm.dependents") => Some(
+            "внимание: '%name%' — базовый образ для: %names% — существующие клоны продолжат работать (независимые копии), но новые клоны потребуют наличия этого образа",
+        ),
 
         // — keyinstall —
         (Locale::En, "keyinstall.no_key") => Some("no SSH key. Run: vmcrate init"),
@@ -246,6 +264,8 @@ mod tests {
         "create.disk_warn",
         "create.done",
         "create.next_hint",
+        "create.prefix_note",
+        "create.base_kept",
         "start.syncing_sanitized",
         "start.already_running",
         "start.starting",
@@ -263,6 +283,7 @@ mod tests {
         "rm.confirm",
         "rm.cancelled",
         "rm.done",
+        "rm.dependents",
         "keyinstall.no_key",
         "keyinstall.starting",
         "keyinstall.done",

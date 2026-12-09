@@ -52,6 +52,15 @@ pub fn run(ctx: &Ctx, raw_name: &str) -> Result<i32> {
         let names: Vec<String> = secrets.iter().map(|(k, _)| k.clone()).collect();
         println!("  - {}", names.join(", "));
     }
+    let authorizations = crate::oauth::providers_for(&ctx.state, &name);
+    println!(
+        "oauth:   {}",
+        if authorizations.is_empty() {
+            "none".to_string()
+        } else {
+            authorizations.join(", ")
+        }
+    );
     let provisioned = std::fs::read_dir(ctx.state.provisioned_dir(&name))
         .map(|entries| entries.filter_map(|e| e.ok()).count())
         .unwrap_or(0);

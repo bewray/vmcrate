@@ -46,11 +46,28 @@ pub fn parse_conf(src: &str) -> BTreeMap<String, String> {
 
 pub struct State {
     pub dir: PathBuf,
+    /// The global VM name prefix (VM_NAME_PREFIX, e.g. `sandbox-`). Empty for
+    /// direct constructions and unit tests; `Ctx::from_env` wires the
+    /// configured prefix in so the "not found" error can quote the name the
+    /// user actually typed.
+    pub name_prefix: String,
 }
 
 impl State {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        Self {
+            dir: dir.into(),
+            name_prefix: String::new(),
+        }
+    }
+
+    /// Prefix-aware constructor: the "VM not found" hint suggests the SHORT
+    /// name (`vmcrate create agent`), not the prefixed one.
+    pub fn with_prefix(dir: impl Into<PathBuf>, name_prefix: &str) -> Self {
+        Self {
+            dir: dir.into(),
+            name_prefix: name_prefix.to_string(),
+        }
     }
 
     /// Create the state dir and the logs dir (mkdir -p).
@@ -135,15 +152,77 @@ impl State {
         self.secrets_dir(name).join(key)
     }
 
+    /// Root of the OAuth token store: $STATE_DIR/oauth. Host-only by design:
+    /// refresh tokens never leave this directory, and the mount policy denies
+    /// it exactly like the secrets storage.
+    pub fn oauth_root(&self) -> PathBuf {
+        self.dir.join("oauth")
+    }
+
+    /// One VM's OAuth authorizations: $STATE_DIR/oauth/<name>.
+    pub fn oauth_dir(&self, name: &str) -> PathBuf {
+        self.oauth_root().join(name)
+    }
+
+    /// One provider's token file: $STATE_DIR/oauth/<name>/<provider>.json (0600).
+    pub fn oauth_file(&self, name: &str, provider: &str) -> PathBuf {
+        self.oauth_dir(name).join(format!("{provider}.json"))
+    }
+
     pub fn read_conf(&self, name: &str) -> Result<BTreeMap<String, String>> {
         let f = self.conf_file(name);
         if !f.is_file() {
-            return Err(anyhow!(
-                "VM '{name}' not found (missing {}). Create it first: vmcrate create {name}",
-                f.display()
-            ));
+            return Err(self.not_found_error(name));
         }
         Ok(parse_conf(&fs::read_to_string(&f)?))
+    }
+
+    /// The canonical "VM not found" error. The suggested create command always
+    /// carries the name as the user would type it: with a configured prefix
+    /// (`sandbox-`) the short name is what works in every command, so the hint
+    /// spells that out instead of telling the user to create `sandbox-agent`.
+    pub fn not_found_error(&self, name: &str) -> anyhow::Error {
+        let f = self.conf_file(name);
+        let path = f.display();
+        if !self.name_prefix.is_empty()
+            && let Some(short) = name.strip_prefix(&self.name_prefix)
+        {
+            anyhow!(
+                "VM '{name}' not found (missing {path}). Create it first: \
+                 vmcrate create {short} — the '{prefix}' prefix is added to short \
+                 names automatically (VM_NAME_PREFIX)",
+                path = path,
+                prefix = self.name_prefix
+            )
+        } else {
+            anyhow!(
+                "VM '{name}' not found (missing {path}). Create it first: vmcrate create {name}",
+                path = path
+            )
+        }
+    }
+
+    /// VMs whose BASE_IMAGE is exactly `image` — `rm` uses this to warn when a
+    /// clone source (a built image, a manual base VM) is about to be removed.
+    /// Every tart clone is an independent copy-on-write copy, so existing
+    /// clones keep working; only NEW clones would need the image back.
+    pub fn image_dependents(&self, image: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return out;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.extension().is_some_and(|x| x == "conf")
+                && let Ok(src) = fs::read_to_string(&p)
+                && parse_conf(&src).get("BASE_IMAGE").map(String::as_str) == Some(image)
+                && let Some(stem) = p.file_stem()
+            {
+                out.push(stem.to_string_lossy().to_string());
+            }
+        }
+        out.sort();
+        out
     }
 
     /// conf_value() analogue: an empty value in the file means "use the default".
@@ -330,5 +409,36 @@ mod tests {
         let err = st.read_conf("nope").unwrap_err().to_string();
         assert!(err.contains("VM 'nope' not found"), "{err}");
         assert!(err.contains("vmcrate create nope"), "{err}");
+    }
+
+    #[test]
+    fn missing_conf_message_speaks_the_typed_short_name() {
+        // `vmcrate start agent` must suggest `vmcrate create agent` — not the
+        // prefixed `sandbox-agent` the user never typed; a name outside the
+        // global prefix (compose projects) keeps the plain form
+        let dir = tmpdir("missing-prefixed");
+        let st = State::with_prefix(dir.path(), "sandbox-");
+        let err = st.read_conf("sandbox-agent").unwrap_err().to_string();
+        assert!(err.contains("VM 'sandbox-agent' not found"), "{err}");
+        assert!(err.contains("vmcrate create agent"), "{err}");
+        assert!(err.contains("'sandbox-' prefix"), "{err}");
+        let err = st.read_conf("myproj-web").unwrap_err().to_string();
+        assert!(err.contains("vmcrate create myproj-web"), "{err}");
+    }
+
+    #[test]
+    fn image_dependents_lists_clones_of_an_image() {
+        let dir = tmpdir("dependents");
+        let st = State::new(dir.path());
+        let mut kv = BTreeMap::new();
+        kv.insert("BASE_IMAGE".to_string(), "base-img".to_string());
+        st.write_conf("clone-b", &kv).unwrap();
+        st.write_conf("clone-a", &kv).unwrap();
+        let mut other = BTreeMap::new();
+        other.insert("BASE_IMAGE".to_string(), "other".to_string());
+        st.write_conf("unrelated", &other).unwrap();
+        // sorted, and only exact BASE_IMAGE matches count
+        assert_eq!(st.image_dependents("base-img"), vec!["clone-a", "clone-b"]);
+        assert!(st.image_dependents("nope").is_empty());
     }
 }

@@ -10,8 +10,9 @@ use anyhow::{Result, bail};
 use std::collections::BTreeSet;
 use std::path::Path;
 
-/// A mount spec after parsing `PATH[:ALIAS][:ro][:sanitize]` — one syntax for
-/// both `create --mount` and `mount add`.
+/// A mount spec after parsing `PATH[:ALIAS][:ro][:force][:sanitize]` — one
+/// syntax for both `create --mount` and `mount add` (`force` is the
+/// knowing-risk bypass of the secret policy, honored by check_mount).
 pub struct MountSpec {
     pub host: String,
     pub alias: String,
@@ -27,7 +28,10 @@ pub fn parse_mount_specs(specs: &[String]) -> Result<Vec<MountSpec>> {
         }
         let mut parts: Vec<&str> = spec.split(':').collect();
         let mut flag_tokens: Vec<&str> = Vec::new();
-        while matches!(parts.last(), Some(&"ro") | Some(&"sanitize")) {
+        while matches!(
+            parts.last(),
+            Some(&"ro") | Some(&"force") | Some(&"sanitize")
+        ) {
             flag_tokens.insert(0, parts.pop().unwrap());
         }
         let flags = flag_tokens.join(",");
@@ -35,7 +39,7 @@ pub fn parse_mount_specs(specs: &[String]) -> Result<Vec<MountSpec>> {
             1 => (parts[0], ""),
             2 => (parts[0], parts[1]),
             _ => bail!(
-                "mount '{spec}': ':' in the path is not supported (format: PATH[:ALIAS][:ro][:sanitize])"
+                "mount '{spec}': ':' in the path is not supported (format: PATH[:ALIAS][:ro][:force][:sanitize])"
             ),
         };
         if !Path::new(host).is_dir() {
@@ -139,6 +143,26 @@ mod tests {
     }
 
     #[test]
+    fn force_flag_token_parses() {
+        // `:force` is the create-time knowing-risk bypass (`mount add --force`
+        // is not available before the VM exists); it must parse like ro/sanitize
+        let dir = std::env::temp_dir().join(format!("vmcrate-force-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = |n: &str| dir.join(n).to_string_lossy().to_string();
+        std::fs::create_dir_all(dir.join("d")).unwrap();
+
+        let specs = parse_mount_specs(&[format!("{}:a:force", p("d"))]).unwrap();
+        assert_eq!(specs[0].flags, "force");
+        let specs = parse_mount_specs(&[format!("{}:a:ro:force", p("d"))]).unwrap();
+        assert_eq!(specs[0].flags, "ro,force");
+        let specs = parse_mount_specs(&[format!("{}:force:sanitize", p("d"))]).unwrap();
+        assert_eq!(specs[0].flags, "force,sanitize");
+        // the trailing-token rule stays strict for anything else
+        assert!(parse_mount_specs(&[format!("{}:a:rw", p("d"))]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn batch_with_duplicate_alias_is_rejected() {
         let specs = vec![spec("/a", "work", ""), spec("/b", "work", "")];
         let err = check_alias_collisions(&specs).unwrap_err().to_string();
@@ -182,6 +206,7 @@ mod tests {
             secret_scan_depth: 4,
             ssh_config_sync: false,
             state_dir: dir.path().to_path_buf(),
+            oauth_raw: std::collections::BTreeMap::new(),
         };
         let state = State::new(dir.path());
         crate::mounts::add_mount(&cfg, &state, "vm", a.to_str().unwrap(), Some("work"), "")

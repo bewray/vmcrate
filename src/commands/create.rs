@@ -28,15 +28,27 @@ pub struct CreateOpts {
 
 pub fn run(ctx: &Ctx, o: CreateOpts) -> Result<i32> {
     let cfg = &ctx.cfg;
-    let Some(name) = o.name else {
+    let Some(raw) = o.name else {
         bail!("provide a name: vmcrate create <name>");
     };
     let name = if o.exact_name {
-        security::check_vm_name(&name)?;
-        name
+        security::check_vm_name(&raw)?;
+        raw.clone()
     } else {
-        ctx.normalize_name(&name)?
+        ctx.normalize_name(&raw)?
     };
+    // state the final name up front: short names gain the configured prefix,
+    // and every later command (start/ssh/rm) accepts the short form back
+    if !o.exact_name && raw != name {
+        ui::info(i18n::t_params(
+            "create.prefix_note",
+            &[
+                ("raw", raw.as_str()),
+                ("name", name.as_str()),
+                ("prefix", cfg.vm_name_prefix.as_str()),
+            ],
+        ));
+    }
     let os_raw = o.os.unwrap_or_else(|| cfg.default_os.clone());
     let user = o.user.unwrap_or_else(|| cfg.default_ssh_user.clone());
     let pass = o.pass.unwrap_or_else(|| cfg.default_ssh_password.clone());
@@ -144,6 +156,12 @@ pub fn run(ctx: &Ctx, o: CreateOpts) -> Result<i32> {
         ],
     ));
     ui::info(i18n::t_params("create.next_hint", &[("name", &name)]));
+    // the clone never owns the base: an OCI image stays in the local cache, a
+    // local source VM stays in tart — rm removes only this clone
+    ui::info(i18n::t_params(
+        "create.base_kept",
+        &[("image", &image), ("name", &name)],
+    ));
     Ok(0)
 }
 

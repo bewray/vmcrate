@@ -23,6 +23,24 @@ pub struct Env {
     pub vm: String,
 }
 
+/// The fake curl: logs argv (never receives secrets on it — vmcrate sends the
+/// OAuth body via stdin, which lands in curl.body), honors FAKE_CURL_EXIT and
+/// answers with FAKE_CURL_BODY.
+const CURL: &str = r#"#!/bin/bash
+FAKE="${VMCRATE_FAKE_DIR:?}"
+printf 'curl %s\n' "$*" >> "$FAKE/curl.log"
+cat > "$FAKE/curl.body" 2>/dev/null
+[ -n "${FAKE_CURL_EXIT:-}" ] && { echo "fake curl failure" >&2; exit "$FAKE_CURL_EXIT"; }
+body='{"access_token":"TEST_ACCESS","refresh_token":"TEST_REFRESH","expires_in":3600,"scope":"repo"}'
+[ -n "${FAKE_CURL_BODY:-}" ] && body="$FAKE_CURL_BODY"
+printf '%s' "$body"
+exit 0
+"#;
+
+/// The fake `open`: the OAuth login "browser" — logs the URL, opens nothing.
+const OPEN: &str =
+    "#!/bin/bash\nprintf 'open %s\\n' \"$*\" >> \"${VMCRATE_FAKE_DIR:?}/open.log\"\nexit 0\n";
+
 /// The fake tart: logs every call into calls.log and keeps the VM state in files.
 const SHIM: &str = r#"#!/bin/bash
 # Fake tart for the vmcrate integration tests.
@@ -220,6 +238,12 @@ pub fn setup(tag: &str) -> Env {
     let rsync = fakebin.join("rsync");
     fs::write(&rsync, RSYNC).unwrap();
     fs::set_permissions(&rsync, fs::Permissions::from_mode(0o755)).unwrap();
+    let curl = fakebin.join("curl");
+    fs::write(&curl, CURL).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let open = fakebin.join("open");
+    fs::write(&open, OPEN).unwrap();
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
     let shim = fake.join("tart");
     fs::write(&shim, SHIM).unwrap();
     fs::write(fake.join("tart run/runner"), RUNNER).unwrap();
@@ -267,6 +291,60 @@ impl Env {
         self.run_with(args, extra, None)
     }
 
+    /// The shared command assembly for `run*` and `spawn` — one isolated
+    /// environment for every invocation.
+    fn base_cmd(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_vmcrate"));
+        cmd.args(args)
+            .env("HOME", self.tmp.join("home"))
+            .env("VMCRATE_STATE_DIR", self.state_dir())
+            .env("VMCRATE_LOCALE", "en")
+            .env("VMCRATE_TART_BIN", &self.shim)
+            .env("VMCRATE_FAKE_DIR", self.tmp.join("fake"))
+            .env("VMCRATE_ALLOWED_MOUNT_ROOTS", &self.tmp)
+            .env("VMCRATE_IP_WAIT_SECONDS", "10")
+            // fakebin first: it overrides ssh, curl and open (and nothing else)
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    self.tmp.join("fakebin").display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            );
+        cmd
+    }
+
+    /// Spawn vmcrate with the same isolated environment — for interactive
+    /// flows (the OAuth loopback login) the test then drives by hand.
+    pub fn spawn(&self, args: &[&str], extra: &[(&str, &str)]) -> std::process::Child {
+        let mut cmd = self.base_cmd(args);
+        for (k, v) in extra {
+            cmd.env(k, v);
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("vmcrate spawn")
+    }
+
+    /// The fake curl argv log — tokens must never appear here (the body
+    /// travels via stdin, dumped into fake/curl.body instead).
+    pub fn curl_log(&self) -> String {
+        fs::read_to_string(self.tmp.join("fake/curl.log")).unwrap_or_default()
+    }
+
+    /// The fake curl stdin dump — the OAuth token-exchange body.
+    pub fn curl_body(&self) -> String {
+        fs::read_to_string(self.tmp.join("fake/curl.body")).unwrap_or_default()
+    }
+
+    /// The fake `open` log (the OAuth login browser).
+    pub fn open_log(&self) -> String {
+        fs::read_to_string(self.tmp.join("fake/open.log")).unwrap_or_default()
+    }
+
     pub fn run_with(&self, args: &[&str], extra: &[(&str, &str)], stdin: Option<Stdio>) -> Output {
         self.run_with_stdin(args, extra, stdin, None)
     }
@@ -283,24 +361,7 @@ impl Env {
         stdin: Option<Stdio>,
         text: Option<String>,
     ) -> Output {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_vmcrate"));
-        cmd.args(args)
-            .env("HOME", self.tmp.join("home"))
-            .env("VMCRATE_STATE_DIR", self.state_dir())
-            .env("VMCRATE_LOCALE", "en")
-            .env("VMCRATE_TART_BIN", &self.shim)
-            .env("VMCRATE_FAKE_DIR", self.tmp.join("fake"))
-            .env("VMCRATE_ALLOWED_MOUNT_ROOTS", &self.tmp)
-            .env("VMCRATE_IP_WAIT_SECONDS", "10")
-            // fakebin first: it overrides ssh (and nothing else)
-            .env(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    self.tmp.join("fakebin").display(),
-                    std::env::var("PATH").unwrap_or_default()
-                ),
-            );
+        let mut cmd = self.base_cmd(args);
         for (k, v) in extra {
             cmd.env(k, v);
         }

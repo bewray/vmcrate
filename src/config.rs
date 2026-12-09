@@ -16,6 +16,22 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
+/// One OAuth provider: identity from the configuration, endpoints from the
+/// configuration or the built-in catalog. The client secret (when the
+/// provider demands one for the code exchange) stays on the host together
+/// with the refresh token.
+#[derive(Debug, Clone)]
+pub struct OauthProvider {
+    pub name: String,
+    pub client_id: String,
+    pub client_secret: String,
+    pub auth_url: String,
+    pub token_url: String,
+    /// RFC 7009 revocation endpoint when the provider publishes one.
+    pub revocation_url: String,
+    pub scopes: Vec<String>,
+}
+
 /// Default secret glob patterns (whitespace separated).
 pub const DEFAULT_SECRET_PATTERNS: &str = ".ssh .aws .gnupg .kube .docker .netrc .npmrc .pypirc \
     .env .env.* .git-credentials .pgpass id_rsa* id_ed25519* id_ecdsa* *.pem *.p12 *.pfx *.ppk \
@@ -75,12 +91,94 @@ pub struct Config {
     /// Auto-update of sandbox Host entries in ~/.ssh/config (SSH_CONFIG_SYNC).
     pub ssh_config_sync: bool,
     pub state_dir: PathBuf,
+    /// Raw `OAUTH_*` keys collected from config.toml and the environment —
+    /// assembled into providers on demand by [`Config::oauth_provider`] (an
+    /// unfinished provider section must not break unrelated commands).
+    pub oauth_raw: BTreeMap<String, String>,
 }
 
 impl Config {
     /// normalize_name: add the prefix unless the user already typed it.
     pub fn normalize_name(&self, raw: &str) -> String {
         normalize_name(&self.vm_name_prefix, raw)
+    }
+
+    /// Assemble + validate one OAuth provider on demand (fail closed at
+    /// command time — an unfinished provider section must not break unrelated
+    /// commands). Endpoints come from the configuration or the built-in
+    /// catalog; the client id always comes from the configuration.
+    pub fn oauth_provider(&self, name: &str) -> Result<OauthProvider> {
+        crate::oauth::check_provider_name(name)?;
+        let upper = name.to_ascii_uppercase();
+        let mut fields: BTreeMap<&'static str, String> = BTreeMap::new();
+        for (k, v) in &self.oauth_raw {
+            if let Some((p, f)) = split_oauth_key(k)
+                && p == upper
+            {
+                fields.insert(f, v.clone());
+            }
+        }
+        let key_of = |f: &str| format!("OAUTH_{upper}_{f}");
+        let catalog = oauth_catalog(&upper);
+        let client_id = fields.get("CLIENT_ID").cloned().unwrap_or_default();
+        if client_id.is_empty() {
+            bail!(
+                "OAuth provider '{name}' is not configured — add to ~/.config/vmcrate/config.toml:\n  [oauth_{name}]\n  client_id = \"…\"{}",
+                if catalog.is_some() {
+                    "   # endpoints are built in (scopes optional)"
+                } else {
+                    "\n  auth_url = \"…\"\n  token_url = \"…\"   # built-in catalog: github, google"
+                }
+            );
+        }
+        let or_catalog = |field: &str, idx: usize| {
+            fields
+                .get(field)
+                .cloned()
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| catalog.map(|c| c[idx].to_string()).unwrap_or_default())
+        };
+        let auth_url = or_catalog("AUTH_URL", 0);
+        if auth_url.is_empty() {
+            bail!(
+                "OAuth provider '{name}': {} is missing (built-in catalog: github, google)",
+                key_of("AUTH_URL")
+            );
+        }
+        let token_url = or_catalog("TOKEN_URL", 1);
+        if token_url.is_empty() {
+            bail!(
+                "OAuth provider '{name}': {} is missing (built-in catalog: github, google)",
+                key_of("TOKEN_URL")
+            );
+        }
+        let revocation_url = or_catalog("REVOCATION_URL", 2);
+        crate::oauth::validate_endpoint_url(&auth_url, &key_of("AUTH_URL"))?;
+        crate::oauth::validate_endpoint_url(&token_url, &key_of("TOKEN_URL"))?;
+        if !revocation_url.is_empty() {
+            crate::oauth::validate_endpoint_url(&revocation_url, &key_of("REVOCATION_URL"))?;
+        }
+        Ok(OauthProvider {
+            name: name.to_string(),
+            client_id,
+            client_secret: fields
+                .get("CLIENT_SECRET")
+                .cloned()
+                .filter(|v| !v.is_empty())
+                .unwrap_or_default(),
+            auth_url,
+            token_url,
+            revocation_url,
+            scopes: fields
+                .get("SCOPES")
+                .map(|s| {
+                    s.split([',', ' '])
+                        .filter(|x| !x.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        })
     }
 
     /// The default image for a guest OS — `create` uses it when --image is absent.
@@ -91,6 +189,49 @@ impl Config {
                 &self.image_macos
             }
         }
+    }
+}
+
+/// The known provider field suffixes, longest first (suffix disambiguation).
+const OAUTH_FIELDS: &[&str] = &[
+    "REVOCATION_URL",
+    "CLIENT_SECRET",
+    "TOKEN_URL",
+    "CLIENT_ID",
+    "AUTH_URL",
+    "SCOPES",
+];
+
+/// Split `OAUTH_<PROVIDER>_<FIELD>` into (provider, field); None for keys
+/// without a known field suffix.
+fn split_oauth_key(key: &str) -> Option<(String, &'static str)> {
+    let rest = key.strip_prefix("OAUTH_")?;
+    for field in OAUTH_FIELDS {
+        let suffix = format!("_{field}");
+        if let Some(name) = rest.strip_suffix(&suffix)
+            && !name.is_empty()
+        {
+            return Some((name.to_string(), field));
+        }
+    }
+    None
+}
+
+/// Built-in endpoint catalog: [authorize, token, revoke]. The client_id (and
+/// secret, when the provider demands one) always comes from the configuration.
+fn oauth_catalog(name: &str) -> Option<[&'static str; 3]> {
+    match name {
+        "GITHUB" => Some([
+            "https://github.com/login/oauth/authorize",
+            "https://github.com/login/oauth/access_token",
+            "", // GitHub publishes no RFC 7009 revocation endpoint
+        ]),
+        "GOOGLE" => Some([
+            "https://accounts.google.com/o/oauth2/v2/auth",
+            "https://oauth2.googleapis.com/token",
+            "https://oauth2.googleapis.com/revoke",
+        ]),
+        _ => None,
     }
 }
 
@@ -139,10 +280,17 @@ struct RawConfig {
     secret_scan_depth: Option<String>,
     ssh_config_sync: Option<String>,
     state_dir: Option<String>,
+    /// Everything starting with `OAUTH_` (provider definitions).
+    oauth_raw: BTreeMap<String, String>,
 }
 
 impl RawConfig {
     fn set_by_key(&mut self, key: &str, val: String) {
+        // OAuth provider sections arrive as flattened keys (OAUTH_GITHUB_CLIENT_ID)
+        if key.starts_with("OAUTH_") {
+            self.oauth_raw.insert(key.to_string(), val);
+            return;
+        }
         match key {
             "TART_BIN" => self.tart_bin = Some(val),
             "VETU_BIN" => self.vetu_bin = Some(val),
@@ -279,6 +427,7 @@ impl RawConfig {
             secret_scan_depth: depth,
             ssh_config_sync,
             state_dir: PathBuf::from(v(&self.state_dir, &format!("{home}/.vmcrate"))),
+            oauth_raw: self.oauth_raw,
         })
     }
 }
@@ -295,6 +444,16 @@ pub fn load() -> Result<Config> {
     }
 
     raw.apply_env(&getenv);
+    // OAuth providers are dynamic: every VMCRATE_OAUTH_* variable defines one
+    // provider field (VMCRATE_OAUTH_GITHUB_CLIENT_ID → OAUTH_GITHUB_CLIENT_ID)
+    for (k, v) in env::vars() {
+        if let Some(rest) = k.strip_prefix("VMCRATE_OAUTH_")
+            && !rest.is_empty()
+            && !v.is_empty()
+        {
+            raw.set_by_key(&format!("OAUTH_{rest}"), v);
+        }
+    }
     raw.resolve()
 }
 

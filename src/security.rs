@@ -101,6 +101,20 @@ const PRUNE_DIRS: &[&str] = &[
 /// .env.example/.env.sample/.env.template do not count as secrets.
 const ENV_EXEMPT_SUFFIXES: &[&str] = &[".env.example", ".env.sample", ".env.template"];
 
+/// Source-code files are program sources, not secret stores: the `secrets*` /
+/// `credentials*` name patterns target data and key files (`secrets.yaml`,
+/// `credentials.json`, `id_rsa`), so a project's `src/secrets.rs` or
+/// `credentials.go` must not deny a mount. Hardcoded secrets INSIDE source are
+/// a content-scanning problem — out of scope for a name scan. Deliberately
+/// NOT exempted: .sh, .yaml, .yml, .json, .toml, .ini, .conf, .pem and other
+/// formats that routinely carry real credentials.
+const SOURCE_CODE_SUFFIXES: &[&str] = &[
+    ".rs", ".go", ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".java", ".kt", ".kts",
+    ".scala", ".swift", ".m", ".mm", ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".cs",
+    ".rb", ".php", ".dart", ".zig", ".lua", ".ex", ".exs", ".erl", ".hs", ".clj", ".groovy", ".pl",
+    ".jl", ".r", ".proto",
+];
+
 /// is_mount_allowed() analogue: Ok means allowed, Err means forbidden (the warn is already printed).
 pub fn is_mount_allowed(cfg: &Config, raw: &Path) -> Result<()> {
     // canonicalize before matching: resolves symlinks and `..` first
@@ -134,17 +148,32 @@ pub fn is_mount_allowed(cfg: &Config, raw: &Path) -> Result<()> {
         ));
     }
 
-    // the secrets storage never travels as a mount — not even a subdirectory
-    let secrets_root = crate::state::State::new(cfg.state_dir.clone()).secrets_root();
+    // the secrets storage never travels as a mount — not even a subdirectory;
+    // the same hard rule guards the OAuth token store (refresh tokens)
+    let state = crate::state::State::new(cfg.state_dir.clone());
+    let secrets_root = state.secrets_root();
     let secrets_root = fs::canonicalize(&secrets_root).unwrap_or(secrets_root);
-    if ps.starts_with(secrets_root.to_string_lossy().as_ref()) {
-        ui::warn(format!(
-            "path '{ps}' is inside the secrets storage — denied"
-        ));
-        crate::logging::audit("mount_denied", &ps, "secrets storage");
-        return Err(anyhow!(
-            "mounting '{ps}' is forbidden by the security policy"
-        ));
+    let oauth_root = state.oauth_root();
+    let oauth_root = fs::canonicalize(&oauth_root).unwrap_or(oauth_root);
+    for (root, label) in [
+        (&secrets_root, "the secrets storage"),
+        (&oauth_root, "the OAuth token store"),
+    ] {
+        if ps.starts_with(root.to_string_lossy().as_ref()) {
+            ui::warn(format!("path '{ps}' is inside {label} — denied"));
+            crate::logging::audit(
+                "mount_denied",
+                &ps,
+                if label.contains("OAuth") {
+                    "oauth token store"
+                } else {
+                    "secrets storage"
+                },
+            );
+            return Err(anyhow!(
+                "mounting '{ps}' is forbidden by the security policy"
+            ));
+        }
     }
 
     // allowed only from the whitelist
@@ -235,6 +264,9 @@ impl SecretScanner {
                 && !ENV_EXEMPT_SUFFIXES
                     .iter()
                     .any(|s| e.path().to_string_lossy().ends_with(s))
+                // a source file named like a secret (`src/secrets.rs`) is code,
+                // not a credentials store — see SOURCE_CODE_SUFFIXES
+                && !SOURCE_CODE_SUFFIXES.iter().any(|s| name.ends_with(s))
             {
                 found.push(e.path().to_path_buf());
             }
@@ -294,7 +326,7 @@ pub fn check_mount_safety(cfg: &Config, raw: &Path, force: bool) -> Result<()> {
                 &format!("secret policy deny ({} findings)", findings.len()),
             );
             return Err(anyhow!(
-                "secret files/directories found in '{}' — mounting is denied:\n{}\n  Options: remove the secrets; 'mount add ... --force' (knowing the risk);\n  VMCRATE_SECRET_POLICY=warn or custom VMCRATE_SECRET_PATTERNS in config.toml",
+                "secret files/directories found in '{}' — mounting is denied:\n{}\n  Options: remove the secrets; mount a sanitized copy instead (--mount PATH:ALIAS:sanitize);\n  bypass knowingly ('mount add ... --force', or the :force flag of --mount on create);\n  VMCRATE_SECRET_POLICY=warn or custom VMCRATE_SECRET_PATTERNS in config.toml",
                 raw.display(),
                 list
             ));
@@ -343,6 +375,7 @@ mod tests {
             secret_scan_depth: 4,
             ssh_config_sync: true,
             state_dir: home,
+            oauth_raw: std::collections::BTreeMap::new(),
         }
     }
 
@@ -446,6 +479,42 @@ mod tests {
         assert!(
             !names.iter().any(|n| n.ends_with("deep/a/b/c/d/.env")),
             "depth is capped"
+        );
+    }
+
+    #[test]
+    fn source_files_named_like_secrets_are_not_findings() {
+        // `secrets*` targets data/key files; a Rust/Go/Python/TS module named
+        // `secrets.rs`/`credentials.go`/`secrets.py` is program source. Data
+        // formats keep their status (secrets.yaml, credentials.json), as do
+        // extension-less key files (id_rsa).
+        let root = tmpdir("scan-src");
+        let proj = root.join("proj");
+        fs::create_dir_all(proj.join("src")).unwrap();
+        fs::write(proj.join("src/secrets.rs"), "pub struct Token;\n").unwrap();
+        fs::write(proj.join("src/credentials.go"), "package main\n").unwrap();
+        fs::write(proj.join("src/secrets.py"), "TOKEN = ''\n").unwrap();
+        fs::write(proj.join("src/secrets.ts"), "export const x = 1\n").unwrap();
+        fs::write(proj.join("secrets.yaml"), "token: x\n").unwrap();
+        fs::write(proj.join("credentials.json"), "{}\n").unwrap();
+
+        let cfg = test_cfg(&[&root.to_string_lossy()], SecretPolicy::Deny);
+        let found = scan_secrets(&cfg, &proj);
+        let names: Vec<String> = found
+            .iter()
+            .map(|p| p.strip_prefix(&root).unwrap().display().to_string())
+            .collect();
+        assert!(!names.iter().any(|n| n.ends_with(".rs")), "{names:?}");
+        assert!(!names.iter().any(|n| n.ends_with(".go")), "{names:?}");
+        assert!(!names.iter().any(|n| n.ends_with(".py")), "{names:?}");
+        assert!(!names.iter().any(|n| n.ends_with(".ts")), "{names:?}");
+        assert!(
+            names.iter().any(|n| n.ends_with("secrets.yaml")),
+            "{names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n.ends_with("credentials.json")),
+            "{names:?}"
         );
     }
 

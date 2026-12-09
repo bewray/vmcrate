@@ -9,6 +9,7 @@ mod common;
 use common::{assert_fail, assert_success, out_str, setup};
 
 use std::fs;
+use std::io::BufRead as _;
 use std::os::unix::fs::PermissionsExt;
 
 #[test]
@@ -281,10 +282,14 @@ fn missing_vm_errors() {
         started_err.contains(&format!("VM '{}' not found", env.vm)),
         "{started_err}"
     );
+    // the hint must speak the name as the user would type it (the 'sandbox-'
+    // prefix is added automatically), not teach a double-prefixed habit
+    let short = env.vm.strip_prefix("sandbox-").unwrap_or(env.vm.as_str());
     assert!(
-        started_err.contains(&format!("Create it first: vmcrate create {}", env.vm)),
+        started_err.contains(&format!("Create it first: vmcrate create {short}")),
         "{started_err}"
     );
+    assert!(started_err.contains("'sandbox-' prefix"), "{started_err}");
     let ssh = env.run(&["ssh", env.vm.as_str()], &[]);
     assert_fail(&ssh, "ssh of a missing VM");
     let mount = env.run(&["mount", env.vm.as_str(), "list"], &[]);
@@ -2485,5 +2490,366 @@ fn vetu_restart_gui_is_refused() {
         "{}",
         out_str(&out)
     );
+    env.kill_runners();
+}
+
+#[test]
+fn short_names_round_trip_through_the_prefix() {
+    // the user types `agent`; the VM is `sandbox-agent`; every later command
+    // accepts the short name back, and the not-found error suggests the SHORT
+    // name (the exact confusion from the field report: `start agent` erroring
+    // about a `sandbox-agent` the user never created)
+    let env = setup("shortname");
+    let miss = env.run(&["start", "agent"], &[]);
+    assert_fail(&miss, "start of an uncreated short-named VM");
+    let err = String::from_utf8_lossy(&miss.stderr);
+    assert!(err.contains("VM 'sandbox-agent' not found"), "{err}");
+    assert!(
+        err.contains("Create it first: vmcrate create agent"),
+        "{err}"
+    );
+    assert!(err.contains("'sandbox-' prefix"), "{err}");
+
+    let create = env.run(&["create", "agent"], &[]);
+    assert_success(&create, "create with a short name");
+    let out = out_str(&create);
+    // the final name is announced up front, together with the base-image note
+    assert!(out.contains("creating VM 'sandbox-agent'"), "{out}");
+    assert!(out.contains("short name 'agent'"), "{out}");
+    assert!(out.contains("base image"), "{out}");
+
+    let start = env.run(&["start", "agent"], &[]);
+    assert_success(&start, "start by the short name");
+    let ps = env.run(&["ps"], &[]);
+    assert!(out_str(&ps).contains("sandbox-agent"), "{}", out_str(&ps));
+    let rm = env.run(&["rm", "agent", "-f"], &[]);
+    assert_success(&rm, "rm by the short name");
+    assert!(!env.state_dir().join("sandbox-agent.conf").exists());
+    env.kill_runners();
+}
+
+#[test]
+fn create_mount_force_bypasses_the_secret_deny() {
+    // the inline :force flag is the create-time escape hatch — `mount add
+    // --force` cannot run before the VM exists; the warn still fires
+    let env = setup("cmforce");
+    let proj = env.project("leaky", &[(".env", "TOKEN=secret\n")]);
+    let spec = format!("{}:work:force", proj.display());
+    let create = env.run(&["create", env.vm.as_str(), "--mount", &spec], &[]);
+    assert_success(&create, "create --mount with :force");
+    let err = String::from_utf8_lossy(&create.stderr);
+    assert!(err.contains("WARNING"), "{err}");
+    assert!(err.contains("would get access to them"), "{err}");
+    let mounts = fs::read_to_string(env.mounts_file(&env.vm)).unwrap();
+    assert!(mounts.contains("force"), "{mounts}");
+    env.kill_runners();
+}
+
+#[test]
+fn create_mounts_a_project_with_source_files_named_like_secrets() {
+    // the vmcrate repo itself trips this: `src/secrets.rs` is program source,
+    // so `--mount ./` must work — data formats (secrets.yaml) stay denied
+    let env = setup("srcsecrets");
+    let proj = env.project(
+        "repo",
+        &[("src/secrets.rs", "pub fn redact(s: &str) -> &str { s }\n")],
+    );
+    let create = env.run(
+        &["create", env.vm.as_str(), "--mount", proj.to_str().unwrap()],
+        &[],
+    );
+    assert_success(
+        &create,
+        "create --mount of a source tree with src/secrets.rs",
+    );
+    let mounts = fs::read_to_string(env.mounts_file(&env.vm)).unwrap();
+    assert!(mounts.contains("repo"), "{mounts}");
+    env.kill_runners();
+}
+
+#[test]
+fn rm_and_stop_of_an_unknown_vm_fail_honestly() {
+    // before this guard, `rm ghost -f` reported success for a VM that never
+    // existed (docker rm errors instead)
+    let env = setup("rmunknown");
+    let rm = env.run(&["rm", "ghost", "-f"], &[]);
+    assert_fail(&rm, "rm of an unknown VM");
+    assert!(
+        String::from_utf8_lossy(&rm.stderr).contains("VM 'sandbox-ghost' not found"),
+        "{}",
+        out_str(&rm)
+    );
+    let stop = env.run(&["stop", "ghost"], &[]);
+    assert_fail(&stop, "stop of an unknown VM");
+    assert!(
+        String::from_utf8_lossy(&stop.stderr).contains("not found"),
+        "{}",
+        out_str(&stop)
+    );
+    // a VM known to the backend but without our metadata (created outside
+    // vmcrate) stays manageable — the guard only rejects unknown-unknowns
+    let names = env.tmp.join("fake").join("names");
+    fs::write(&names, "sandbox-foreign\n").unwrap();
+    let rm_foreign = env.run(&["rm", "sandbox-foreign", "-f"], &[]);
+    assert_success(&rm_foreign, "rm of a backend-known foreign VM");
+    env.kill_runners();
+}
+
+#[test]
+fn rm_warns_when_the_vm_is_a_base_image() {
+    // deleting a clone source never breaks existing clones (tart clones are
+    // independent CoW copies) — but the user must know new clones need it
+    let env = setup("basedep");
+    env.run(&["create", env.vm.as_str()], &[]);
+    let out = env.run(&["create", "child", "--image", env.vm.as_str()], &[]);
+    assert_success(&out, "create a clone from the local base");
+    let rm = env.run(&["rm", env.vm.as_str(), "-f"], &[]);
+    assert_success(&rm, "rm the base with --force");
+    let err = String::from_utf8_lossy(&rm.stderr);
+    assert!(err.contains("sandbox-child"), "{err}");
+    assert!(err.contains("base image"), "{err}");
+    env.kill_runners();
+}
+
+/// The provider configuration every oauth test needs (endpoints are fake —
+/// the fake curl answers instead of the network).
+fn oauth_provider_env() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("VMCRATE_OAUTH_TESTIDP_CLIENT_ID", "cid-123"),
+        (
+            "VMCRATE_OAUTH_TESTIDP_AUTH_URL",
+            "https://idp.test/authorize",
+        ),
+        ("VMCRATE_OAUTH_TESTIDP_TOKEN_URL", "https://idp.test/token"),
+        ("VMCRATE_OAUTH_TESTIDP_SCOPES", "repo, read:org"),
+        ("VMCRATE_OAUTH_WAIT_SECONDS", "10"),
+    ]
+}
+
+#[test]
+fn oauth_login_prints_the_authorize_url_with_pkce() {
+    let env = setup("oauthlogin");
+    env.run(&["create", env.vm.as_str()], &[]);
+    // login blocks on the loopback redirect — spawn it and read the URL it prints
+    let mut child = env.spawn(
+        &["oauth", env.vm.as_str(), "login", "testidp"],
+        &oauth_provider_env(),
+    );
+    let out = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut auth_url = String::new();
+    for line in out.lines() {
+        let l = line.unwrap();
+        if let Some(pos) = l.find("https://idp.test/authorize?") {
+            auth_url = l[pos..].trim().to_string();
+            break;
+        }
+    }
+    assert!(!auth_url.is_empty(), "the authorize URL must be printed");
+    // PKCE + state + redirect_uri (ephemeral port) all travel in the URL
+    assert!(
+        auth_url.starts_with("https://idp.test/authorize?"),
+        "{auth_url}"
+    );
+    assert!(auth_url.contains("response_type=code"), "{auth_url}");
+    assert!(auth_url.contains("client_id=cid-123"), "{auth_url}");
+    assert!(auth_url.contains("code_challenge="), "{auth_url}");
+    assert!(
+        auth_url.contains("code_challenge_method=S256"),
+        "{auth_url}"
+    );
+    assert!(auth_url.contains("state="), "{auth_url}");
+    // the redirect_uri carries the loopback port the server listens on
+    let redirect = auth_url.split("redirect_uri=").nth(1).unwrap();
+    let redirect = redirect.split('&').next().unwrap();
+    let redirect = redirect
+        .replace("%3A", ":")
+        .replace("%2F", "/")
+        .replace("%3F", "?");
+    let port: u16 = redirect
+        .split(':')
+        .nth(2)
+        .and_then(|p| p.split('/').next())
+        .and_then(|p| p.parse().ok())
+        .expect("the redirect_uri carries the ephemeral port");
+    assert!(port > 1024, "ephemeral port: {port}");
+    // nothing was stored yet — the OAuth callback never arrived
+    let f = env
+        .state_dir()
+        .join(format!("oauth/{}/testidp.json", env.vm));
+    assert!(!f.exists(), "no token before the OAuth callback");
+    // kill the login flow (it is still waiting in wait_for_code)
+    let _ = child.kill();
+    let _ = child.wait();
+    env.kill_runners();
+}
+
+#[test]
+fn oauth_push_delivers_only_the_access_token_and_refreshes() {
+    let env = setup("oauthpush");
+    env.run(&["create", env.vm.as_str()], &[]);
+    // seed the store with an EXPIRED authorization — push must refresh first
+    let dir = env.state_dir().join(format!("oauth/{}", env.vm));
+    fs::create_dir_all(&dir).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    fs::write(
+        dir.join("testidp.json"),
+        format!(
+            r#"{{"access_token":"OLD","refresh_token":"R-123","scopes":"repo","obtained_at":{},"expires_at":{}}}"#,
+            now - 7200,
+            now - 3600
+        ),
+    )
+    .unwrap();
+    env.run(&["start", env.vm.as_str()], &[]);
+    let mut extra = oauth_provider_env();
+    extra.push((
+        "FAKE_CURL_BODY",
+        r#"{"access_token":"NEW_TOKEN","expires_in":600}"#,
+    ));
+    // the fake guest accepts ssh/scp commands (the delivery channel is the
+    // same one `secret push` uses)
+    extra.push(("FAKE_SSH_EXIT", "0"));
+    extra.push(("FAKE_SCP_EXIT", "0"));
+    let push = env.run(&["oauth", env.vm.as_str(), "push", "testidp"], &extra);
+    assert_success(&push, "oauth push with refresh");
+    let out = out_str(&push);
+    // the delivered value never appears in the output
+    assert!(!out.contains("NEW_TOKEN"), "{out}");
+    assert!(out.contains("OAUTH_TESTIDP_TOKEN"), "{out}");
+    assert!(
+        out.contains("the refresh token never left the host"),
+        "{out}"
+    );
+    // the refresh exchange used the stored refresh token via stdin (not argv)
+    let body = env.curl_body();
+    assert!(body.contains("grant_type=refresh_token"), "{body}");
+    assert!(body.contains("refresh_token=R-123"), "{body}");
+    assert!(
+        !env.curl_log().contains("R-123"),
+        "argv must not carry the refresh token: {}",
+        env.curl_log()
+    );
+    // the guest received the access token as a regular secret (scp + chmod 600)
+    assert!(
+        env.scp_log().contains("OAUTH_TESTIDP_TOKEN"),
+        "{}",
+        env.scp_log()
+    );
+    let ssh = fs::read_to_string(env.tmp.join("fake/ssh.log")).unwrap_or_default();
+    assert!(ssh.contains("mkdir -p ~/vmcrate-secrets"), "{ssh}");
+    assert!(
+        ssh.contains("chmod 600 ~/vmcrate-secrets/OAUTH_TESTIDP_TOKEN"),
+        "{ssh}"
+    );
+    let secrets = env.run(&["secret", env.vm.as_str(), "list"], &[]);
+    assert!(
+        out_str(&secrets).contains("OAUTH_TESTIDP_TOKEN"),
+        "{}",
+        out_str(&secrets)
+    );
+    // the refreshed expiry is visible in list
+    let list = env.run(&["oauth", env.vm.as_str(), "list"], &extra);
+    assert!(out_str(&list).contains("in "), "{}", out_str(&list));
+    // wipe removes the delivered token from the guest and the host
+    let wipe = env.run(&["oauth", env.vm.as_str(), "wipe", "testidp"], &extra);
+    assert_success(&wipe, "oauth wipe");
+    let ssh = fs::read_to_string(env.tmp.join("fake/ssh.log")).unwrap_or_default();
+    assert!(
+        ssh.contains("rm -f ~/vmcrate-secrets/OAUTH_TESTIDP_TOKEN"),
+        "{ssh}"
+    );
+    let secrets = env.run(&["secret", env.vm.as_str(), "list"], &[]);
+    assert!(
+        out_str(&secrets).contains("no secrets stored"),
+        "{}",
+        out_str(&secrets)
+    );
+    env.kill_runners();
+}
+
+#[test]
+fn oauth_requires_configuration_and_authorization() {
+    let env = setup("oauthnone");
+    env.run(&["create", env.vm.as_str()], &[]);
+    // an unconfigured provider fails with the exact TOML section to add
+    let out = env.run(&["oauth", env.vm.as_str(), "push", "github"], &[]);
+    assert_fail(&out, "push of an unconfigured provider");
+    assert!(
+        out_str(&out).contains("is not configured"),
+        "{}",
+        out_str(&out)
+    );
+    assert!(
+        out_str(&out).contains("[oauth_github]"),
+        "{}",
+        out_str(&out)
+    );
+    // a configured but unauthorized VM fails with the login hint
+    let push = env.run(
+        &["oauth", env.vm.as_str(), "push", "testidp"],
+        &oauth_provider_env(),
+    );
+    assert_fail(&push, "push without an authorization");
+    assert!(
+        out_str(&push).contains("authorize first"),
+        "{}",
+        out_str(&push)
+    );
+    // hostile provider names never become file names
+    let out = env.run(
+        &["oauth", env.vm.as_str(), "login", "../evil"],
+        &oauth_provider_env(),
+    );
+    assert_fail(&out, "login with a hostile provider name");
+    assert!(out_str(&out).contains("provider name"), "{}", out_str(&out));
+    // an unknown provider without a catalog entry asks for its endpoints
+    let out = env.run(
+        &["oauth", env.vm.as_str(), "login", "selfhosted"],
+        &[("VMCRATE_OAUTH_SELFHOSTED_CLIENT_ID", "cid")],
+    );
+    assert_fail(&out, "login of a provider without endpoints");
+    assert!(out_str(&out).contains("AUTH_URL"), "{}", out_str(&out));
+    // the github catalog fills the endpoints in — only client_id is required
+    let env2 = setup("oauthgithub");
+    env2.run(&["create", env2.vm.as_str()], &[]);
+    let out = env2.run(
+        &["oauth", env2.vm.as_str(), "push", "github"],
+        &[("VMCRATE_OAUTH_GITHUB_CLIENT_ID", "cid")],
+    );
+    assert_fail(&out, "push of a configured-but-unauthorized github");
+    assert!(
+        out_str(&out).contains("authorize first"),
+        "{}",
+        out_str(&out)
+    );
+    env.kill_runners();
+    env2.kill_runners();
+}
+
+#[test]
+fn oauth_token_store_is_never_mountable() {
+    let env = setup("oauthdenied");
+    env.run(&["create", env.vm.as_str()], &[]);
+    let target = env.state_dir().join("oauth").join(env.vm.as_str());
+    fs::create_dir_all(&target).unwrap();
+    // even --force cannot override this hard rule (same class as the secrets
+    // storage): refresh tokens must never travel into the guest
+    let add = env.run(
+        &[
+            "mount",
+            env.vm.as_str(),
+            "add",
+            target.to_str().unwrap(),
+            "--force",
+        ],
+        &[],
+    );
+    assert_fail(&add, "mount of the oauth token store");
+    let err = String::from_utf8_lossy(&add.stderr);
+    assert!(err.contains("OAuth token store"), "{err}");
+    assert!(err.contains("forbidden by the security policy"), "{err}");
     env.kill_runners();
 }

@@ -459,6 +459,7 @@ mod tests {
             secret_scan_depth: 4,
             ssh_config_sync: false,
             state_dir: dir.path().to_path_buf(),
+            oauth_raw: std::collections::BTreeMap::new(),
         };
         let state = State::new(dir.path());
         let map = links_map(&compose, &cfg, &state);
@@ -562,6 +563,7 @@ mod guard_tests {
             secret_scan_depth: 4,
             ssh_config_sync: false,
             state_dir: dir.path().to_path_buf(),
+            oauth_raw: std::collections::BTreeMap::new(),
         };
         let state = State::new(dir.path());
         let map = links_map(&compose, &cfg, &state);

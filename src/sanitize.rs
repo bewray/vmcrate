@@ -79,6 +79,7 @@ mod tests {
             secret_scan_depth: 4,
             ssh_config_sync: true,
             state_dir: PathBuf::from(home),
+            oauth_raw: std::collections::BTreeMap::new(),
         }
     }
 

@@ -25,6 +25,7 @@ pub(crate) mod envfile;
 pub(crate) mod fsx;
 pub(crate) mod mounts;
 pub(crate) mod net;
+pub(crate) mod oauth;
 pub(crate) mod provision;
 pub(crate) mod sanitize;
 pub(crate) mod secrets;

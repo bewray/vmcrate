@@ -10,6 +10,7 @@ pub mod lifecycle;
 pub mod logs;
 pub mod mount;
 pub mod net;
+pub mod oauth;
 pub mod os;
 pub mod provision;
 pub mod ps;
@@ -78,6 +79,7 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> Result<i32> {
         Cmd::Sync { name } => sync::run(ctx, &name),
         Cmd::Os { action } => os::run(ctx, action),
         Cmd::Secret { name, action } => secret::run(ctx, &name, action),
+        Cmd::Oauth { name, action } => oauth::run(ctx, &name, action),
         Cmd::Provision {
             name,
             scripts,

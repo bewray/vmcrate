@@ -47,7 +47,7 @@ pub enum Cmd {
         /// Rosetta for Linux guests (x86_64 binaries on ARM)
         #[arg(long)]
         rosetta: bool,
-        /// mount PATH[:ALIAS][:ro][:sanitize], repeatable
+        /// mount PATH[:ALIAS][:ro][:force][:sanitize], repeatable
         #[arg(long = "mount")]
         mounts: Vec<String>,
     },
@@ -124,6 +124,13 @@ pub enum Cmd {
         #[command(subcommand)]
         action: Option<SecretAction>,
     },
+    /// OAuth2 authorizations for a VM (tokens live on the host; the guest
+    /// gets short-lived access tokens only)
+    Oauth {
+        name: String,
+        #[command(subcommand)]
+        action: Option<OauthAction>,
+    },
     /// run bootstrap steps inside the guest (idempotent)
     Provision {
         name: String,
@@ -192,6 +199,23 @@ pub enum SecretAction {
     },
     /// remove every delivered secret from the guest
     Wipe,
+}
+
+#[derive(Subcommand)]
+pub enum OauthAction {
+    /// authorize in the host browser (Authorization Code + PKCE, a one-shot
+    /// loopback redirect); refresh tokens are stored on the host only
+    Login { provider: String },
+    /// stored authorizations: provider, scopes, expiry — never token values
+    List,
+    /// remove the stored tokens (best-effort RFC 7009 revoke first)
+    Logout { provider: String },
+    /// deliver a fresh short-lived access token into the guest
+    /// (~/vmcrate-secrets/OAUTH_<PROVIDER>_TOKEN, chmod 600); the refresh
+    /// token never leaves the host
+    Push { provider: String },
+    /// remove the delivered access token from the guest (and the host copy)
+    Wipe { provider: String },
 }
 
 #[derive(Subcommand)]

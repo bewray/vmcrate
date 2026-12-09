@@ -224,6 +224,7 @@ mod tests {
             secret_scan_depth: 4,
             ssh_config_sync: false,
             state_dir: PathBuf::new(),
+            oauth_raw: std::collections::BTreeMap::new(),
         }
     }
 
