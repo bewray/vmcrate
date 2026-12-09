@@ -40,9 +40,10 @@ Platforms:
 Guests: macOS and Linux today, Windows guest is reserved (`os list`).
 
 ```bash
-cd Infra/vmcrate && cargo build --release
-export PATH="$PWD/target/release:$PATH"
-
+cd Infra/vmcrate
+scripts/install.sh --user    # build + install to ~/.local/bin — callable from
+                             # anywhere; re-run to pick up a new version
+                             # (system-wide: sudo scripts/install.sh)
 vmcrate init                                 # verify tart + generate the sandbox SSH key
 vmcrate create dev --mount ~/Dev/myproject   # clone the base image + mount
 vmcrate start dev                               # start in the background + wait for an IP
@@ -260,6 +261,7 @@ VMCRATE_E2E=1 cargo test --test e2e   # a full cycle against the real Tart (outs
 cargo llvm-cov --summary-only    # line coverage ≥85%
 cargo clippy --all-targets -- -D warnings && cargo fmt --check
 cargo mutants -f 'src/security.rs' -f 'src/ssh.rs'   # mutation-check the security code
+scripts/install.sh --user         # reinstall the binary after code changes
 ```
 
 The harness is shared (`tests/common`): `tart`/`rsync`/`ssh`/`expect`/`scp`

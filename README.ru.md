@@ -40,9 +40,10 @@ macOS 13+ на Apple Silicon, [Tart 2.x](https://tart.run)
 Гости: macOS и Linux сегодня, Windows-гость зарезервирован (`os list`).
 
 ```bash
-cd Infra/vmcrate && cargo build --release
-export PATH="$PWD/target/release:$PATH"
-
+cd Infra/vmcrate
+scripts/install.sh --user    # сборка + установка в ~/.local/bin — вызов из
+                             # любого места; повторный запуск подхватит новую
+                             # версию (системно: sudo scripts/install.sh)
 vmcrate init                                 # проверка tart + SSH-ключ песочниц
 vmcrate create dev --mount ~/Dev/myproject   # клон базового образа + маунт
 vmcrate start dev                               # запуск в фоне + ожидание IP
@@ -257,6 +258,7 @@ VMCRATE_E2E=1 cargo test --test e2e   # полный цикл на реальн�
 cargo llvm-cov --summary-only    # покрытие строк ≥85%
 cargo clippy --all-targets -- -D warnings && cargo fmt --check
 cargo mutants -f 'src/security.rs' -f 'src/ssh.rs'   # мутационная проверка защитного кода
+scripts/install.sh --user         # переустановка бинаря после изменений кода
 ```
 
 Харнес общий (`tests/common`): шимы `tart`/`rsync`/`ssh`/`expect`/`scp` и

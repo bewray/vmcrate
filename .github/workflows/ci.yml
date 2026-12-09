@@ -50,6 +50,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
       - run: cargo test --locked --test cli
+      - run: bash -n scripts/install.sh
 
   test-linux:
     name: tests (ubuntu-latest, BACKEND=vetu target)
@@ -67,6 +68,7 @@ jobs:
       - run: cargo test --locked
       - run: cargo test --locked --test cli
       - run: cargo test --locked --test security
+      - run: bash -n scripts/install.sh
 
   advisories:
     name: advisories (cargo-deny)
