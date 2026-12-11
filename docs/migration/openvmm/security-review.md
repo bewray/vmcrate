@@ -1,0 +1,17 @@
+# OpenVMM security review
+
+**Disposition: BLOCK production use with fully hostile guests until the gates below are implemented and evidenced on each supported host/architecture.** This is a design review of a proposed backend; the current repository supports Tart and Vetu only, and contains no OpenVMM binary resolver, supervisor, RPC, VNC, virtiofs, or vsock integration. Existing controls in `src/security.rs` govern vmcrate mount/secret policy and do not establish OpenVMM process confinement.
+
+## Evidence and decisions
+
+- OpenVMM is a general-purpose Rust VMM and is actively focused on OpenHCL paravisor work. OpenHCL measured policy/VTL architecture is not evidence for standalone isolation. [OpenVMM introduction](https://openvmm.dev/guide/), [OpenHCL architecture](https://openvmm.dev/guide/reference/architecture/openhcl/openvmm_hcl.html)
+- VNC is unauthenticated (RFB `None`); default loopback is a useful exposure reduction, not authentication or a boundary against same-user local processes. Force loopback and default it off. [Graphical console](https://openvmm.dev/guide/reference/openvmm/graphical_console.html)
+- Mesh local Unix socket security depends on a private directory. Require private runtime path, peer authentication/capability binding, restrictive Windows ACLs, and no ambient privileged RPC. [Mesh internals](https://openvmm.dev/guide/reference/architecture/openvmm/mesh/internals.html)
+- Consomme is user-mode NAT through ordinary host sockets, so guest networking is not deny-by-default. Default to no NIC; use explicit host-enforced egress rules or describe the network as unrestricted. [Consomme](https://openvmm.dev/guide/reference/backends/consomme.html)
+- Virtiofs intentionally exposes host files and adds a complex guest-controlled protocol surface. Keep it disabled by default and scope any share to a per-VM disposable directory; verify actual OpenVMM CLI/platform support before promising it. [CLI](https://openvmm.dev/guide/reference/openvmm/management/cli.html)
+- Vsock is transport, not guest identity. Treat every message as hostile; never use CID or “guest is running” as authorization. Pipette grants remote process/file operations and can run with high guest privilege; it is test-only. [Pipette](https://openvmm.dev/guide/dev_guide/tests/pipette.html)
+- No evidence supports uniform host-process sandboxing or equal backend/device availability across macOS arm64, Linux arm64/x64, and Windows arm64/x64. The published OpenVMM host table lists supported VMM APIs but does not promise this product's desired confinement/configuration on every pair. Validate separately.
+
+## Fail-closed release gate
+
+Do not advertise or enable the backend for hostile AI workloads until all are true: (1) exact authenticated artifact version/hash/provenance verified; (2) management endpoint is private, authenticated, per-VM scoped, and fails closed on permission/identity errors; (3) VNC, virtiofs, vsock agent, and NIC are absent unless explicitly requested and policy-checked before VM creation; (4) process supervision uses a retained OS process handle or race-resistant identity, never PID alone; (5) platform-specific confinement and egress policy are implemented and threat-tested for every claimed host/architecture, or that combination is explicitly excluded; (6) hostile guest malformed-device/RPC, endpoint spoofing, PID reuse, cleanup/crash, and deny-network tests pass. Do not count OpenHCL/Azure controls or mocked tests as evidence for standalone host isolation.

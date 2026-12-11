@@ -1,0 +1,25 @@
+# Agent sandbox beta delivery plan
+
+**Status:** execution map for the accepted goal: a convenient agent sandbox workflow, with private workspace, durable sessions, guest-private Docker, explicit ports, host-enforced egress and brokered credentials. It does not mark these capabilities complete. The current source/phase status is in [beta gap audit](beta-gap-audit.md); detailed architecture constraints remain in the [sandbox plan](../agent-sandbox-plan.ru.md) and [decision register](decision-register.md).
+
+| Order | Package | Depends on | Completion evidence |
+|---:|---|---|---|
+| 0 | Accept run/session/profile contract and exact identity/reuse/failure semantics | Current architecture acceptance; no legacy `start` semantic change | Accepted typed profile schema and CLI design. Capability/resource checks reject unsupported tuples before side effects. |
+| 1 | Pinned guest profile, Tart Guest Agent/tart exec, Codex primary and OpenCode secondary | Accepted macOS ARM64/Tart/Ubuntu ARM64 target | Immutable image and official ARM64 agent artifacts; a disposable live guest accepts stdio/exit behavior, completes host-staged bootstrap and passes both agent probes. |
+| 2 | Host `run` orchestrator and failure-state recording | 0, 1; lifecycle lock/journal boundary review | Live create/bootstrap/readiness/agent path with bounded failures, retained diagnostic state and documented repeat behavior. |
+| 3 | Agent session supervisor, PTY, detach/attach and recovery | 0, 2 | Live disconnect/reconnect, resize, signals, exit status, process/VM separation, limits and recovery tests. |
+| 4 | Private workspace capture, diff and apply | 0, 2; session may run concurrently after workspace protocol | Live private copy; dirty/untracked/ignored policy; no host writes until explicit apply; symlink/traversal/concurrent-edit conflicts prove zero writes on failed preflight. |
+| 5 | Private Docker Engine inside the guest | 1, explicit profile capability; no host daemon socket | Guest daemon API readiness, persistence/storage/quota/upgrade behavior and proof that no host socket or host Docker CLI dependency is exposed. |
+| 6 | Host-to-guest TCP `port publish` | 0, backend transport choice; independent of workspace/session internals | Live loopback listener, guest target readiness, collisions, restart/reconnect, IPv4/IPv6 behavior and cleanup on unpublish/stop/remove. |
+| 7 | Host-mediated egress and provider credential broker | Root-bypass enforcement and Tart stdio transport; provider policy | Root-bypass tests show host-side fail-closed enforcement. Responses API SSE and explicit local Responses fixture work through framed stdio; OpenAI credentials remain host-only; exact-domain grants have bounded TTL, DNS pinning, active revocation and byte/time budgets. |
+| 8 | Integrated beta and release review | 1–7 | Accepted support matrix; live end-to-end workflow including workspace, session, private Docker, ports, egress and broker; independent security review; targeted/full release checks and known-limit documentation. |
+
+Packages 1 and 7 can progress independently after their respective acceptance boundaries. Packages 3–6 should use stable contracts from package 0 and report live vs mocked evidence separately. A blocked egress design does not authorize substituting guest firewall rules or dropping egress/broker from beta scope; it means beta remains blocked until a host-controlled path or explicit architectural scope decision exists.
+
+## Current P2 profile package
+
+The profile package includes a TOML manifest, host-side `prepare-artifacts.sh`, guest `bootstrap.sh`, `ready-probe.sh` and `bridge.py`, isolated `trusted-bake.sh`, and private Docker installer/readiness helper. Codex v0.175.0 is the primary ARM64 musl binary; OpenCode v2.5.1 remains a secondary installable agent. Bootstrap verifies both host-staged archives and makes no guest network fetch. The TGA artifact is locally cached with provenance but is not vendored or included in the transfer archive. No live guest install, agent startup, Docker daemon readiness, provider response, grant/revocation path or session has yet been validated. The run owner validates immutable image/profile/script/agent pins before VM mutation.
+
+## Broker source package
+
+`src/sandbox_broker.rs` now provides a host-only provider store, explicit OpenAI-key and local Responses provider config, strict v1 length-prefixed JSON frame types, and request/body/chunk limits. `src/network_policy.rs` provides exact ASCII host/port grants with expiry, persistence and public-address checks. Guest `bridge.py` accepts only loopback `/v1/responses`, exposes a static model list, ignores guest Authorization and carries opaque SSE/CONNECT data through stdio. This is source foundation, not a complete broker capability yet: host frame pump/provider HTTP executor, DNS worker/recheck, active stream revocation callbacks, host reverse proxy, budget enforcement and runtime wiring remain release gates. See [broker contract](broker-contract.md).

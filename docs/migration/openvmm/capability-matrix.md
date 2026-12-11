@@ -1,0 +1,14 @@
+# Capability matrix (evidence, not parity claim)
+
+| Capability | Existing vmcrate | OpenVMM evidence | Decision (reuse / adapt / implement / archive) |
+|---|---|---|---|
+| Host/backend/guest admission | Tart macOS/Linux; Vetu Linux; guests differ by backend. | Windows x64/ARM64 WHP; Linux x64/ARM64 KVM/MSHV; macOS ARM64 HVF. No x64-on-ARM Mac claim. | **Adapt** explicit host+arch+guest+backend gate; archive unsupported combos clearly. |
+| Lifecycle, images, per-VM backend | Pull/clone/create/start/stop/restart/remove/list/logs/info/IP with backend metadata. | CLI and unstable gRPC/ttrpc lifecycle API; raw/VHD/VHDx/blockdev/HTTP storage. No Tart image/clone contract established. | **Adapt** lifecycle; **implement/adapt** image import/clone after auditing vmcrate's precise disk semantics. |
+| Guest access | SSH/SCP exec/key install/copy/provision/build/compose. | Pipette is Petri test agent for exec, file transfer, output and shutdown; source supports host Unix socket relay to guest virtio-vsock. | **Adapt** behind guest-access boundary; product API/auth/security suitability must be decided. |
+| Mounts and secrets | Allowlist/protected zones, ro/forced/sanitized copies; secret/OAuth stores and SSH delivery. | virtio-fs/9p exists; no direct proof of vmcrate policy equivalence. | **Adapt** policy checks; **reuse** existing host-side allowlists/sanitization and secret handling; do not transfer store semantics by inference. |
+| Networking / Docker | Managed peer networking depends on Tart endpoints; Docker socket forwarding is explicit opt-in. | Consomme outbound NAT/DNS/DHCP and explicit forwarding; no multicast. | **Adapt** network capability; **implement** explicit per-VM policy; preserve opt-in Docker host authority or **archive** where unsupported. |
+| State/config/CLI/docs | `~/.vmcrate`, persisted metadata, `VMCRATE_*`, broad localized CLI/docs. | OpenVMM has no vmcrate CLI/state contract. | **Adapt** at API boundary; **archive** backend-specific CLI behavior only after compatibility decision; keep docs in sync. |
+| Snapshot/archive/OCI | `create --image SOURCE` clones; no public snapshot/restore commands; existing build recipes produce images. | Snapshot restore documented with same boot/device flags; does not prove Tart clone, portable archive or OCI layering. | **Reuse** only individually verified upstream capabilities; otherwise **adapt/implement** after checking existing disk/OCI behavior. |
+| OpenHCL | Not an existing Tart/Vetu equivalent. | Paravisor deployment, separate from standalone host VMM. | **Exclude** from this host-backend compatibility scope; do not map as OpenVMM standalone API. |
+
+The OpenVMM guide says management APIs evolve and compatibility is not guaranteed. There is no evidence of a stable public Rust embed API or native vmcrate binding. Prefer a process boundary using the documented binary and Unix RPC until interface stability is clarified.
