@@ -86,6 +86,7 @@ case "$cmd" in
     pkill -f "tart run/runner.* $1$" 2>/dev/null
     exit 0 ;;
   delete)
+    [ "${FAKE_DELETE_FAIL:-0}" = "1" ] && exit 1
     if [ -f "$names" ]; then
       grep -v "^$1$" "$names" > "$names.tmp" 2>/dev/null
       mv "$names.tmp" "$names"
@@ -139,6 +140,7 @@ case "$cmd" in
     pkill -f "vetu run/runner.* $1$" 2>/dev/null
     exit 0 ;;
   delete)
+    [ "${FAKE_DELETE_FAIL:-0}" = "1" ] && exit 1
     if [ -f "$names" ]; then
       grep -v "^$1$" "$names" > "$names.tmp" 2>/dev/null
       mv "$names.tmp" "$names"
@@ -226,12 +228,12 @@ pub fn setup(tag: &str) -> Env {
     fs::set_permissions(&expect, fs::Permissions::from_mode(0o755)).unwrap();
     // fake scp: logs the arguments (never the values) and succeeds by default;
     // a hosts upload lands in $FAKE/hosts so `cat /etc/hosts` can read it back.
-    // -i/-o/-P take a value — skip it, so the key path is not mistaken for the
-    // source file.
+    // -F/-i/-o/-P take a value — skip it, so config and key paths are not
+    // mistaken for the source file.
     let scp = fakebin.join("scp");
     fs::write(
         &scp,
-        "#!/bin/bash\nprintf 'scp %s\\n' \"$*\" >> \"${VMCRATE_FAKE_DIR:?}/scp.log\"\nsrc=\"\"; dst=\"\"; prev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"needval\" ]; then prev=\"\"; continue; fi\n  case \"$a\" in\n    -i|-o|-P) prev=\"needval\" ;;\n    -*) ;;\n    *) if [ -z \"$src\" ]; then src=\"$a\"; else dst=\"$a\"; fi ;;\n  esac\ndone\ncase \"$dst\" in\n  *vmcrate-hosts-*) cp \"$src\" \"${VMCRATE_FAKE_DIR:?}/hosts\" 2>/dev/null ;;\nesac\nexit \"${FAKE_SCP_EXIT:-0}\"\n",
+        "#!/bin/bash\nprintf 'scp %s\\n' \"$*\" >> \"${VMCRATE_FAKE_DIR:?}/scp.log\"\nsrc=\"\"; dst=\"\"; prev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"needval\" ]; then prev=\"\"; continue; fi\n  case \"$a\" in\n    -F|-i|-o|-P) prev=\"needval\" ;;\n    -*) ;;\n    *) if [ -z \"$src\" ]; then src=\"$a\"; else dst=\"$a\"; fi ;;\n  esac\ndone\ncase \"$dst\" in\n  *vmcrate-hosts-*) cp \"$src\" \"${VMCRATE_FAKE_DIR:?}/hosts\" 2>/dev/null ;;\nesac\nexit \"${FAKE_SCP_EXIT:-0}\"\n",
     )
     .unwrap();
     fs::set_permissions(&scp, fs::Permissions::from_mode(0o755)).unwrap();
@@ -298,11 +300,15 @@ impl Env {
         cmd.args(args)
             .env("HOME", self.tmp.join("home"))
             .env("VMCRATE_STATE_DIR", self.state_dir())
+            // The primary fake CLI models Tart on every host; Vetu tests opt
+            // in explicitly below, independent of the host-aware defaults.
+            .env("VMCRATE_BACKEND", "tart")
             .env("VMCRATE_LOCALE", "en")
             .env("VMCRATE_TART_BIN", &self.shim)
             .env("VMCRATE_FAKE_DIR", self.tmp.join("fake"))
             .env("VMCRATE_ALLOWED_MOUNT_ROOTS", &self.tmp)
             .env("VMCRATE_IP_WAIT_SECONDS", "10")
+            .env("VMCRATE_SSH_READY_TIMEOUT_SECONDS", "0")
             // fakebin first: it overrides ssh, curl and open (and nothing else)
             .env(
                 "PATH",

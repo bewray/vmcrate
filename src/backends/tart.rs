@@ -16,7 +16,7 @@ use std::process::{Command, Stdio};
 pub(crate) static TART: TartBackend = TartBackend;
 
 /// cirruslabs tart via its CLI (macOS hosts, macOS/Linux guests).
-pub struct TartBackend;
+pub(crate) struct TartBackend;
 
 impl Backend for TartBackend {
     fn kind(&self) -> BackendKind {
@@ -47,12 +47,18 @@ impl Backend for TartBackend {
         Ok(self.list(cfg)?.iter().any(|n| n == name))
     }
 
-    /// `tart list --quiet`, one name per line.
+    /// `tart list --quiet`, one name per line. A failed command is an error,
+    /// never an empty registry.
     fn list(&self, cfg: &Config) -> Result<Vec<String>> {
-        let out = Command::new(&cfg.tart_bin)
-            .args(["list", "--quiet"])
-            .output()
-            .context("failed to run tart list --quiet")?;
+        let out = super::run_bounded(
+            Command::new(&cfg.tart_bin).args(["list", "--quiet"]),
+            super::QUERY_TIMEOUT,
+            "tart list --quiet",
+        )?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            bail!("tart list --quiet failed ({}): {}", out.status, err.trim());
+        }
         Ok(String::from_utf8_lossy(&out.stdout)
             .lines()
             .map(str::trim)
@@ -64,8 +70,48 @@ impl Backend for TartBackend {
     /// vm_state() analogue: the honest status from `tart list` — `tart ip` may
     /// return a stale DHCP lease after stop. 2.x format: Source Name … State (last column).
     fn state(&self, cfg: &Config, name: &str) -> Option<String> {
-        let out = Command::new(&cfg.tart_bin).arg("list").output().ok()?;
+        let out = super::run_bounded(
+            Command::new(&cfg.tart_bin).arg("list"),
+            super::QUERY_TIMEOUT,
+            "tart list",
+        )
+        .ok()?;
         parse_list_state(&String::from_utf8_lossy(&out.stdout), name)
+    }
+
+    fn state_checked(&self, cfg: &Config, name: &str) -> Result<Option<String>> {
+        let out = super::run_bounded(
+            Command::new(&cfg.tart_bin).arg("list"),
+            super::QUERY_TIMEOUT,
+            "tart list for VM status",
+        )?;
+        if !out.status.success() {
+            bail!(
+                "tart list failed while checking VM '{name}' status ({})",
+                out.status
+            );
+        }
+        parse_list_state_checked(&String::from_utf8_lossy(&out.stdout), name)
+    }
+
+    fn state_checked_timeout(
+        &self,
+        cfg: &Config,
+        name: &str,
+        timeout: std::time::Duration,
+    ) -> Result<Option<String>> {
+        let out = super::run_bounded(
+            Command::new(&cfg.tart_bin).arg("list"),
+            timeout,
+            "tart list status query",
+        )?;
+        if !out.status.success() {
+            bail!(
+                "tart list failed while checking VM '{name}' status ({})",
+                out.status
+            );
+        }
+        parse_list_state_checked(&String::from_utf8_lossy(&out.stdout), name)
     }
 
     fn running(&self, cfg: &Config, name: &str) -> bool {
@@ -74,20 +120,31 @@ impl Backend for TartBackend {
 
     /// vm_ip() analogue: stdout of `tart ip NAME`, or empty on any failure.
     fn ip(&self, cfg: &Config, name: &str) -> Option<String> {
-        let out = Command::new(&cfg.tart_bin)
-            .args(["ip", name])
-            .output()
-            .ok()?;
+        let out = super::run_bounded(
+            Command::new(&cfg.tart_bin).args(["ip", name]),
+            super::QUERY_TIMEOUT,
+            "tart ip",
+        )
+        .ok()?;
         let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
         (!s.is_empty()).then_some(s)
     }
 
     /// require_running(): the VM must be running and have an IP; returns the IP.
     fn require_running(&self, cfg: &Config, name: &str) -> Result<String> {
-        if !self.running(cfg, name) {
+        if self.state_checked(cfg, name)?.as_deref() != Some("running") {
             bail!("VM '{name}' is not running. Try: vmcrate start {name}");
         }
-        let ip = self.ip(cfg, name).unwrap_or_default();
+        let out = super::run_bounded(
+            Command::new(&cfg.tart_bin).args(["ip", name]),
+            super::QUERY_TIMEOUT,
+            "tart ip",
+        )?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            bail!("tart ip {name} failed ({}): {}", out.status, err.trim());
+        }
+        let ip = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if ip.is_empty() {
             bail!("VM '{name}' is running but has no IP yet — wait a few seconds");
         }
@@ -120,13 +177,13 @@ impl Backend for TartBackend {
 
     /// The `tart set NAME --cpu N --memory MB` analogue (resources are persistent in tart 2.x).
     fn set_resources(&self, cfg: &Config, name: &str, cpu: &str, memory: &str) -> Result<()> {
-        let status = Command::new(&cfg.tart_bin)
-            .args(["set", name, "--cpu", cpu, "--memory", memory])
-            .stdout(Stdio::null())
-            .status()
-            .context("failed to spawn tart set")?;
-        if !status.success() {
-            bail!("tart set {name} failed ({status})");
+        let out = super::run_bounded(
+            Command::new(&cfg.tart_bin).args(["set", name, "--cpu", cpu, "--memory", memory]),
+            super::MUTATE_TIMEOUT,
+            "tart set",
+        )?;
+        if !out.status.success() {
+            bail!("tart set {name} failed ({})", out.status);
         }
         Ok(())
     }
@@ -134,10 +191,11 @@ impl Backend for TartBackend {
     /// `tart set NAME --disk-size GB` — the new VM disk size.
     /// tart only grows a disk; shrinking fails (handled in create).
     fn set_disk_size(&self, cfg: &Config, name: &str, disk_gb: &str) -> Result<()> {
-        let out = Command::new(&cfg.tart_bin)
-            .args(["set", name, "--disk-size", disk_gb])
-            .output()
-            .context("failed to spawn tart set")?;
+        let out = super::run_bounded(
+            Command::new(&cfg.tart_bin).args(["set", name, "--disk-size", disk_gb]),
+            super::MUTATE_TIMEOUT,
+            "tart set --disk-size",
+        )?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
             bail!("tart set {name} --disk-size {disk_gb}: {}", err.trim());
@@ -151,6 +209,19 @@ impl Backend for TartBackend {
             .args(["stop", name])
             .stderr(Stdio::null())
             .status();
+    }
+
+    fn stop_checked(&self, cfg: &Config, name: &str, timeout: std::time::Duration) -> Result<()> {
+        let out = super::run_bounded(
+            Command::new(&cfg.tart_bin).args(["stop", name]),
+            timeout,
+            "tart stop",
+        )?;
+        let status = out.status;
+        if !status.success() {
+            bail!("tart stop {name} failed ({status})");
+        }
+        Ok(())
     }
 
     /// `printf 'y\n' | tart delete NAME 2>/dev/null || true` (best effort).
@@ -167,6 +238,24 @@ impl Backend for TartBackend {
             let _ = stdin.write_all(b"y\n");
         }
         let _ = child.wait();
+    }
+
+    fn delete_checked_timeout(
+        &self,
+        cfg: &Config,
+        name: &str,
+        timeout: std::time::Duration,
+    ) -> Result<()> {
+        let out = super::run_bounded_input(
+            Command::new(&cfg.tart_bin).args(["delete", name]),
+            timeout,
+            "tart delete",
+            Some(b"y\n"),
+        )?;
+        if !out.status.success() {
+            bail!("tart delete {name} failed ({})", out.status);
+        }
+        Ok(())
     }
 
     /// The `nohup tart run … > log 2>&1 &` analogue: an own process group
@@ -271,6 +360,38 @@ pub(crate) fn parse_list_state(out: &str, name: &str) -> Option<String> {
     None
 }
 
+/// Strict parser for lifecycle decisions. Empty or malformed output is an
+/// error, distinct from a valid listing that does not contain the VM.
+pub(crate) fn parse_list_state_checked(out: &str, name: &str) -> Result<Option<String>> {
+    let mut lines = out.lines().filter(|line| !line.trim().is_empty());
+    let header = lines
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("backend list returned empty status output"))?;
+    let header: Vec<_> = header.split_whitespace().collect();
+    if !header
+        .iter()
+        .any(|field| field.eq_ignore_ascii_case("name"))
+        || !header
+            .iter()
+            .any(|field| field.eq_ignore_ascii_case("state"))
+    {
+        bail!("backend list returned an unrecognized status header");
+    }
+    for (line_number, line) in lines.enumerate() {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        if fields.len() < 4 {
+            bail!(
+                "backend list returned malformed status row {}",
+                line_number + 2
+            );
+        }
+        if fields[1] == name {
+            return Ok(Some(fields[fields.len() - 1].to_string()));
+        }
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,6 +412,20 @@ OCI    ghcr.io/cirruslabs/macos-tahoe-base:latest   50 GB 33 GB 10 hours ago sto
             Some("stopped")
         );
         assert_eq!(parse_list_state(LIST_OUT, "nope"), None);
+    }
+
+    #[test]
+    fn checked_status_parser_distinguishes_absent_vm_from_malformed_output() {
+        assert_eq!(
+            parse_list_state_checked(LIST_OUT, "sandbox-dev")
+                .unwrap()
+                .as_deref(),
+            Some("running")
+        );
+        assert_eq!(parse_list_state_checked(LIST_OUT, "missing").unwrap(), None);
+        assert!(parse_list_state_checked("", "missing").is_err());
+        assert!(parse_list_state_checked("some unrelated output\n", "missing").is_err());
+        assert!(parse_list_state_checked("Source Name Disk State\nlocal vm\n", "vm").is_err());
     }
 
     #[test]

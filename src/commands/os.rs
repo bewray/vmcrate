@@ -12,11 +12,41 @@ pub fn run(ctx: &Ctx, action: Option<OsAction>) -> Result<i32> {
 
 /// `os list` — which guest OSes vmcrate knows and which image each one uses.
 pub fn list(ctx: &Ctx) -> Result<i32> {
-    println!("GUEST OS  DEFAULT IMAGE                                     ROSETTA  STATUS");
-    println!("macos     {:<52} no       supported", ctx.cfg.image_macos);
-    println!("linux     {:<52} yes      supported", ctx.cfg.image_linux);
+    let kind = ctx.cfg.backend;
+    let tart = kind == crate::backends::BackendKind::Tart;
+    // macOS guests and Rosetta are a Tart capability; Vetu and OpenVmm run
+    // Linux guests only and have no Rosetta.
+    let macos_status = if tart {
+        "supported".to_string()
+    } else {
+        format!("unsupported by {}", kind.as_conf())
+    };
+    println!("backend: {}", ctx.cfg.backend.as_conf());
     println!(
-        "windows   {:<52} no       reserved (not supported yet)",
+        "GUEST OS  DEFAULT IMAGE                                     ROSETTA  DEFAULT  STATUS"
+    );
+    println!(
+        "macos     {:<52} no       {:<8} {}",
+        ctx.cfg.image_macos,
+        if ctx.cfg.default_os == "macos" {
+            "yes"
+        } else {
+            "no"
+        },
+        macos_status
+    );
+    println!(
+        "linux     {:<52} {:<8} {}       supported",
+        ctx.cfg.image_linux,
+        if tart { "yes" } else { "no" },
+        if ctx.cfg.default_os == "linux" {
+            "yes"
+        } else {
+            "no"
+        }
+    );
+    println!(
+        "windows   {:<52} no       no       reserved (not supported yet)",
         "-"
     );
     Ok(0)
@@ -26,7 +56,7 @@ pub fn list(ctx: &Ctx) -> Result<i32> {
 pub fn show(ctx: &Ctx, raw_name: &str) -> Result<i32> {
     let name = ctx.normalize_name(raw_name)?;
     ctx.state.require_vm(&name)?;
-    let os = ctx.state.conf_value(&name, "OS", "macos")?;
+    let os = ctx.state.conf_value(&name, "OS", &ctx.cfg.default_os)?;
     let image = ctx.state.conf_value(&name, "BASE_IMAGE", "")?;
     println!("vm: {name}");
     println!("os: {os}");

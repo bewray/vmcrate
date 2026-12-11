@@ -96,14 +96,14 @@ fn open_browser(url: &str) {
 }
 
 fn list(ctx: &Ctx, name: &str) -> Result<i32> {
-    let providers = oauth::providers_for(&ctx.state, name);
+    let providers = oauth::providers_for_checked(&ctx.state, name)?;
     if providers.is_empty() {
         ui::info(format!(
             "no OAuth authorizations for '{name}' — add one: vmcrate oauth {name} login <provider>"
         ));
         return Ok(0);
     }
-    println!("PROVIDER  SCOPES  OBTAINED  EXPIRES");
+    println!("PROVIDER  SCOPES  OBTAINED  EXPIRES  REFRESH");
     let now = oauth::now_unix();
     for p in providers {
         let line = match oauth::load(&ctx.state, name, &p) {
@@ -116,8 +116,13 @@ fn list(ctx: &Ctx, name: &str) -> Result<i32> {
                 } else {
                     format!("in {}s", ts.expires_in(now))
                 };
+                let refresh = if ts.refresh_token.is_empty() {
+                    "no"
+                } else {
+                    "yes"
+                };
                 format!(
-                    "{p}  {}  {obtained}  {expires}",
+                    "{p}  {}  {obtained}  {expires}  {refresh}",
                     if ts.scopes.is_empty() {
                         "-"
                     } else {
@@ -140,20 +145,36 @@ fn fmt_ts(unix: i64) -> String {
 
 fn logout(ctx: &Ctx, name: &str, provider_name: &str) -> Result<i32> {
     let provider = ctx.cfg.oauth_provider(provider_name)?;
-    let Some(ts) = oauth::load(&ctx.state, name, provider_name)? else {
+    let Some(snapshot) = oauth::snapshot(&ctx.state, name, provider_name)? else {
         ui::info(format!("'{provider_name}' is not authorized for '{name}'"));
         return Ok(0);
     };
+    let ts = &snapshot.token;
     // best-effort RFC 7009 revocation — the provider may invalidate the token
-    if !provider.revocation_url.is_empty() {
-        match oauth::revoke(&provider, &provider.revocation_url, &ts.access_token) {
-            Ok(()) => ui::info("the provider revoked the access token"),
-            Err(e) => ui::warn(format!(
-                "revocation failed (the local tokens go anyway): {e:#}"
-            )),
+    if provider.revocation_url.is_empty() {
+        ui::warn(
+            "the provider declares no revocation endpoint — only the local host copy is removed",
+        );
+    } else {
+        let mut failed = false;
+        for (token, hint) in oauth::revocation_tokens(ts) {
+            match oauth::revoke(&provider, &provider.revocation_url, token, hint) {
+                Ok(()) => ui::info(format!("the provider revoked the {hint}")),
+                Err(e) => {
+                    failed = true;
+                    ui::warn(format!(
+                        "revocation of the {hint} failed (the local tokens go anyway): {e:#}"
+                    ));
+                }
+            }
+        }
+        if failed {
+            ui::warn(
+                "some provider tokens may remain valid until they expire or are revoked directly",
+            );
         }
     }
-    oauth::remove(&ctx.state, name, provider_name)?;
+    oauth::remove_authorization(&ctx.state, name, provider_name, &snapshot.authorization_id)?;
     crate::logging::audit("oauth_removed", name, &format!("provider={provider_name}"));
     ui::info(format!(
         "authorization '{provider_name}' removed from the host — the guest copy, if any, is wiped separately: vmcrate oauth {name} wipe {provider_name}"
@@ -163,29 +184,37 @@ fn logout(ctx: &Ctx, name: &str, provider_name: &str) -> Result<i32> {
 
 fn push(ctx: &Ctx, name: &str, provider_name: &str) -> Result<i32> {
     let provider = ctx.cfg.oauth_provider(provider_name)?;
-    let Some(ts) = oauth::load(&ctx.state, name, provider_name)? else {
+    let Some(snapshot) = oauth::snapshot(&ctx.state, name, provider_name)? else {
         anyhow::bail!(
             "'{provider_name}' is not authorized for '{name}' — authorize first: vmcrate oauth {name} login {provider_name}"
         );
     };
     let now = oauth::now_unix();
-    let ts = if ts.is_expired(now) {
+    let ts = if snapshot.token.is_expired(now) {
+        let ts = &snapshot.token;
         if ts.refresh_token.is_empty() {
             anyhow::bail!(
                 "the access token for '{provider_name}' expired and there is no refresh token — authorize again: vmcrate oauth {name} login {provider_name}"
             );
         }
         ui::info("the access token expired — refreshing (the refresh token stays on the host)...");
-        let fresh = oauth::refresh(&provider, &ts)?;
-        oauth::save(&ctx.state, name, provider_name, &fresh)?;
+        let claim = oauth::claim_refresh(&ctx.state, name, provider_name, &snapshot)?;
+        let fresh = match oauth::refresh(&provider, ts) {
+            Ok(fresh) => fresh,
+            Err(error) => {
+                oauth::fail_refresh(&ctx.state, name, provider_name, &claim)?;
+                return Err(error);
+            }
+        };
+        let committed = oauth::complete_refresh(&ctx.state, name, provider_name, &claim, &fresh)?;
         crate::logging::audit(
             "oauth_refreshed",
             name,
             &format!("provider={provider_name}"),
         );
-        fresh
+        committed.token
     } else {
-        ts
+        snapshot.token
     };
     // the access token travels through the regular secret channel (0600,
     // scp, redaction) — the refresh token does not take part at all

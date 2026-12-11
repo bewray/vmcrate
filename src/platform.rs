@@ -1,7 +1,7 @@
 //! Platform layer — the single seam for host-OS and guest-OS specifics.
 //!
-//! vmcrate currently runs on macOS hosts with macOS/Linux guests. Windows
-//! guests (and other backends/hosts) will plug in here without touching the
+//! vmcrate runs on macOS hosts through Tart and Linux hosts through vetu.
+//! Windows guests and unsupported hosts will plug in here without touching the
 //! command layer: nothing outside this module may hardcode an OS path or an
 //! OS-specific default.
 
@@ -153,7 +153,9 @@ pub fn guest_secrets_dir() -> &'static str {
 pub fn validate_guest_os(value: &str) -> Result<GuestOs> {
     match GuestOs::parse(value) {
         Some(GuestOs::Windows) => {
-            bail!("Windows guests are not supported yet (tart runs macOS and Linux guests)")
+            bail!(
+                "Windows guests are not supported yet (Tart supports macOS/Linux guests; vetu and OpenVMM support Linux guests)"
+            )
         }
         Some(guest) => Ok(guest),
         None => bail!("unknown guest OS '{value}' (expected: macos | linux)"),

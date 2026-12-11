@@ -1,266 +1,207 @@
-# USER CASES — vmcrate
+# User cases — vmcrate
 
-Практические сценарии использования: роль → шаги → ожидаемый результат.
-Команды даны как в терминале; «Результат» — что вы должны увидеть. Детали
-флагов — `vmcrate <команда> --help`, архитектура — ARCHITECTURE.md.
+This file describes end-user workflows and records what has actually been run. Commands follow the current CLI (`vmcrate <command> --help` is authoritative). Live verification on macOS uses Tart; vetu live verification requires a Linux host.
 
-## UC-01 — Песочница для ИИ-агента с нуля
+For source-grounded implementation details, see the [generated code wiki](openwiki/index.md); user and operator walkthroughs are in [wiki/](wiki/README.md).
 
-**Роль:** разработчик отдаёт задачу ИИ-агенту в изолированной VM.
-**Предусловия:** macOS 13+ Apple Silicon, установлен Tart (`brew install openai/tools/tart`).
+## UC-01 — Give an agent an isolated development VM
+
+**Host:** macOS + Tart, or Linux + vetu. **Guest:** supported by the selected backend.
 
 ```bash
-vmcrate init                                   # проверка tart + SSH-ключ песочниц
-vmcrate create agent --mount ~/Dev/myproj     # клон базового образа + маунт
-vmcrate start agent                              # фоновый запуск + ожидание IP
-vmcrate keyinstall agent                      # разово залить ключ в гостя
-vmcrate exec agent 'uname -m'                 # команда без входа (BatchMode)
-vmcrate ssh agent                             # интерактивная сессия
-vmcrate stop agent && vmcrate rm agent -f
+vmcrate init
+vmcrate create agent --os macos --mount ~/Dev/myproj:work # on macOS/Tart
+vmcrate start agent
+vmcrate keyinstall agent
+vmcrate exec agent uname -m
+vmcrate ssh agent
+vmcrate stop agent
+vmcrate rm agent -f
 ```
 
-**Результат:** агент работает внутри VM; наружу виден только явно
-смонтированный каталог из белого списка; секреты внутри маунта блокируются
-политикой; `~/.ssh/config` содержит managed-блок `Host sandbox-agent` —
-`ssh sandbox-agent` работает из любого терминала, при `rm` запись уходит.
+On Linux/vetu choose `--os linux` and omit host mounts (not supported by vetu). The guest sees only configured mounts; `~/.ssh/config` receives a managed host entry when SSH config sync is enabled.
 
-## UC-02 — Несколько каталогов проекта (multi-mount)
-
-**Роль:** разработчик даёт агенту исходники (rw), справочник (ro) и копию
-зависимости без секретов (sanitize).
+## UC-02 — Share source, read-only docs and a sanitized dependency
 
 ```bash
 vmcrate mount agent add \
-  --path ~/Dev/myproj \
-  --path ~/Docs/spec:docs:ro \
+  --path ~/Dev/myproj:work \
+  --path ~/Dev/myproj-docs:docs:ro \
   --path ~/Dev/client-lib:lib:sanitize
 vmcrate mount agent list
-vmcrate mount agent remove --alias lib      # хост-каталог переехал — алиаса достаточно
+vmcrate stop agent && vmcrate start agent # apply changed mounts
+vmcrate sync agent                     # rebuild sanitized copies
+vmcrate mount agent remove --alias lib
 ```
 
-**Результат:** одним вызовом добавлены три маунта; в госте:
-`/Volumes/My Shared Files/myproj` (rw), `…/docs` (ro), `…/lib` — read-only
-rsync-копия **без секретов** (`.env`, `id_rsa*` и т.п. исключены полностью).
-Коллизия алиасов (`--path A:work --path B:work`) отклоняется до записи
-`.mounts`; `--ro/--force/--sanitize` применяются ко всем путям вызова.
-Маунты применяются при следующем `up` (vmcrate напомнит).
+The sanitized tree is a filtered copy, mounted read-only. It does not sync guest edits back. Mounts are revalidated on start. All source folders must be under `allowed_mount_roots` and pass the secret policy.
 
-## UC-03 — Доверить гостю токен, не утратив его (secrets)
-
-**Роль:** агенту нужен рабочий токен (npm/GH), но монтировать `.env`
-запрещено политикой.
+## UC-03 — Deliver a project token without mounting `.env`
 
 ```bash
-vmcrate secret set agent NPM_TOKEN      # значение читается из stdin (не argv!)
-npm_token_value_123^D
-vmcrate secret setf agent ID_RSA ~/.ssh/id_rsa_client   # файл целиком (0600)
-vmcrate secret list agent               # имена и размеры — значений нет
-vmcrate secret push agent               # scp в гостя: ~/vmcrate-secrets/<KEY>, chmod 600
+printf '%s' "$NPM_TOKEN" | vmcrate secret agent set NPM_TOKEN
+vmcrate secret agent setf CLIENT_KEY ~/.ssh/id_ed25519_client
+vmcrate secret agent list
+vmcrate secret agent push --key NPM_TOKEN
+vmcrate exec agent 'stat -f %Lp ~/vmcrate-secrets/NPM_TOKEN' # macOS guest
+vmcrate secret agent rm NPM_TOKEN
+vmcrate secret agent wipe
 ```
 
-**Результат:** в госте `~/vmcrate-secrets/NPM_TOKEN` (0600); значение не
-появляется в `ps`, в логах (заменяется на `***`), в audit-логе — только имя
-и размер. Хранилище на хосте `$STATE_DIR/secrets/…` (0600) нельзя
-смонтировать — политика отвергает явно. `secret rm agent NPM_TOKEN` удаляет
-копию с хоста и из гостя; `secret wipe agent` чистит весь гостевой каталог.
+`set` reads stdin; the value is not an argument. Host storage is mode 0600 and guest files are delivered over scp with mode 0600. Lists and audit records do not reveal values.
 
-## UC-04 — Доустановка инструментов в гостя (provision)
-
-**Роль:** после `create`+`up` нужно поставить brew/apt-пакеты и инструменты
-проекта — воспроизводимо и без повторов.
+## UC-04 — Bootstrap a guest repeatably
 
 ```bash
-vmcrate provision agent --script bootstrap/01-tools.sh --script bootstrap/02-env.sh
-vmcrate provision agent                                  # повтор: выполненное пропускается
-vmcrate provision agent --force --only 2                 # перезапустить только шаг 2
-tail -50 ~/.vmcrate/logs/sandbox-agent.provision.log
+vmcrate provision agent --script scripts/01-tools.sh --script scripts/02-project.sh
+vmcrate provision agent --script scripts/01-tools.sh --script scripts/02-project.sh # same hashes: skipped
+vmcrate provision agent --script scripts/02-project.sh --force --only 1
+vmcrate logs agent
 ```
 
-**Результат:** шаги исполняются через `ssh … /bin/sh -s` (ключ обязателен;
-без него — подсказка `vmcrate keyinstall`). Идемпотентность по маркерам
-`$STATE_DIR/provisioned/<имя>/<NN>-<slug>.done` с sha256 скрипта: тот же
-контент — skip, изменённый — перезапуск, `--force` — всегда. Внутри шага
-доступны `VMCRATE_VM_NAME`, `VMCRATE_VM_IP`, `VMCRATE_SECRETS_DIR`
-(секреты читайте файлами из `~/vmcrate-secrets/`, не из env). Упавший шаг
-останавливает цепочку, маркера не пишет, ошибка указывает на лог.
+Steps run in order over SSH. Completion markers include a script hash; changed scripts run again. A failed step stops the sequence and does not receive a success marker.
 
-## UC-05 — Мульти-VM проект (compose)
-
-**Роль:** команда собирает проект из mac-гостя (Xcode-сборка) и linux-гостя
-(сервис/контейнеры), описывая всё одним файлом в репозитории.
-
-`vmcrate-compose.yaml` рядом с проектом:
+## UC-05 — Run a multi-VM project
 
 ```yaml
+# vmcrate-compose.yaml
 settings:
   prefix: myproj-
-
 vm:
   - name: mac-builder
     os: macos
-    cpu: 8
-    memory_mb: 8192
-    mounts: ["../app:work:sanitize"]
-    secrets: [NPM_TOKEN]
-    provision: [bootstrap/01-tools.sh]
-    links: [linux-runner]
-    auto_provision: true
-  - name: linux-runner
+    links: [linux-worker]
+  - name: linux-worker
     os: linux
-    provision: [bootstrap/02-apt.sh]
+    depends_on: [mac-builder]
 ```
 
 ```bash
-cd ~/Dev/myproj
-vmcrate compose config            # валидация + эффективный план (покажет per-OS образы)
-vmcrate compose pull              # пре-загрузка образов
-vmcrate compose up                # create по depends_on, параллельный ожид IP
-vmcrate ps                        # все песочницы (docker ps), включая проектные
-vmcrate compose exec mac-builder 'swift --version'
-vmcrate compose logs mac-builder  # хвост logs/myproj-mac-builder.log
-vmcrate compose down              # stop + rm + метаданные + ssh-config
-```
-
-**Результат:** VM называются `myproj-mac-builder`/`myproj-linux-runner`
-(проектный префикс не смешивается с глобальным); linux-гость получает
-linux-образ автоматически; ключ ставится при необходимости, объявленные
-секреты пушатся, provision-шаги выполняются при `auto_provision: true`
-(иначе vmcrate подскажет команду). Отказ одной VM прерывает запуск;
-`--keep-going` продолжает и печатает сводку; `--vm имя` запускает подмножество
-с зависимостями; `--profile full` включает VM с профилями.
-
-## UC-06 — mac-гость ↔ linux-гость: общение без nested-virt
-
-**Роль:** сборка под Apple SDK должна ходить в linux-сервис по имени;
-поднять Linux *внутри* macOS-гостя нельзя (nested-виртуализация недоступна),
-поэтому VM — братские на одном хосте.
-
-```bash
-# в vmcrate-compose.yaml у mac-builder: links: [linux-runner]
+vmcrate compose config
+vmcrate compose pull
 vmcrate compose up
-vmcrate compose net status        # VM / IP / пиры / состояние hosts
-# внутри myproj-mac-builder:
-ping linux-runner.vmcrate.local      # или короче: linux-runner.vmcrate.local
-# гостю A нужен ssh-доступ к B (осознанно):
-vmcrate net pair myproj-mac-builder myproj-linux-runner [--push-key]
-vmcrate compose net sync          # после смены DHCP-lease
+vmcrate ps
+vmcrate compose exec mac-builder 'sw_vers'
+vmcrate compose logs mac-builder
+vmcrate compose down
 ```
 
-**Результат:** в `/etc/hosts` **каждого** связанного гостя появляется
-managed-блок `# BEGIN/END vmcrate-managed` с IP пиров; блок обновляется при
-`up` и `net sync`, не дублируется и не трогает чужие строки. `net pair`
-генерит keypair на хосте, публичная половина авторизуется на второй VM;
-приватная остаётся на хосте — в гостя только с `--push-key` (с предупреждением
-о риске). `net unpair` чистит authorized_keys, ключи и запушенную копию.
+A project uses one selected host backend. Tart on macOS supports macOS and Linux guests; vetu on Linux supports Linux guests. Do not assume per-VM host backends in one compose project. Images and optional features must be compatible with the selected backend.
 
-## UC-07 — Выбор ОС гостя
+## UC-06 — Resolve guest names and allow peer SSH
+
+Declare `links: [linux-worker]` for the relevant compose service, then:
 
 ```bash
-vmcrate os list                   # каталог: macos/linux → дефолтные образы, rosetta, windows: reserved
-vmcrate create builder --os linux # без --image → linux-образ (ubuntu), не macOS!
-vmcrate info builder           # os: linux, image: ghcr.io/cirruslabs/ubuntu:latest, state, mounts
+vmcrate compose up
+vmcrate compose net status
+vmcrate compose net sync # after guest IP changes
+vmcrate net pair myproj-mac-builder myproj-linux-worker
+vmcrate net unpair myproj-mac-builder myproj-linux-worker
 ```
 
-**Результат:** ОС и образ больше не расходятся (старый баг: `--os linux`
-клонировал macOS-образ). Явный `--image` из чужого семейства даёт warning.
-Сменить ОС существующей VM нельзя по определению — `info` это показывает;
-нужна другая ОС — новая VM. `--os windows` зарезервирован: валиден в схеме
-compose, но `create/up` на macOS-хосте дают «not supported yet».
+On Tart, linked sibling guests receive managed `/etc/hosts` entries such as `linux-worker.vmcrate.local`. `net pair A B` lets A SSH to B. The pairing private key stays on the host unless `--push-key` is explicitly used. This does not depend on nested virtualization; nested virtualization availability is a separate host/hypervisor capability. vmcrate does not configure bridge or guest routing for vetu, so managed peer networking is unavailable with vetu's default host-local network.
 
-## UC-08 — Разбор инцидента (логирование и аудит)
-
-**Роль:** «агент не видит маунт / секрет не доставился / VM не стартовала».
+## UC-07 — Select the guest OS and image
 
 ```bash
-vmcrate -v up agent               # DEBUG на stderr (-vv — trace, -q — только ошибки)
-RUST_LOG=vmcrate=trace vmcrate compose up
-ls ~/.vmcrate/logs/
-tail ~/.vmcrate/logs/audit.log
+vmcrate os list
+vmcrate create linux-worker --os linux
+vmcrate info linux-worker
 ```
 
-**Результат:** `logs/vmcrate.YYYY-MM-DD.log` — полный DEBUG-поток (ротация
-день, хранение 14 дней); `logs/audit.log` — плоские greppable-строки
-`timestamp event subject detail`: `mount_allowed/denied` (+ причина:
-system zone / whitelist / secret policy), `secret_set/pushed`,
-`provision_step_done/failed`, `compose_up`, `net_paired/unpaired`.
-Значения секретов везде заменены на `***`. `logs/<vm>.log` — stdout `tart run`,
-`logs/<vm>.provision.log` — вывод шагов провижининга.
+The selected OS determines the per-OS default image. On macOS/Tart both macOS and Linux guests are supported. On Linux/vetu only Linux guests are supported. Windows is reserved and rejected.
 
-## UC-09 — Свой образ VM: Sandboxfile (аналог Dockerfile)
+## UC-08 — Diagnose a failed start, mount or secret delivery
 
-**Роль:** команде нужен не голый base-образ, а образ с уже установленным
-окружением (apt/brew-пакеты, CLI), который переиспользуется несколькими VM
-проекта — как Dockerfile + docker-compose `build:`.
+```bash
+vmcrate -v start agent
+vmcrate info agent
+vmcrate logs agent
+tail -50 "$VMCRATE_STATE_DIR/logs/audit.log"
+```
 
-`Sandboxfile.yaml` (рядом с проектом):
+Use `-vv` for trace; `RUST_LOG` overrides CLI verbosity. Application logs are under `$STATE_DIR/logs/`; each VM has hypervisor output and a provision log. The audit log records security and lifecycle events without secret values. `start` waits for DHCP IP; password-based SSH operations also wait for port 22 because a guest can receive an IP before sshd is ready.
+
+## UC-09 — Build a reusable VM image
 
 ```yaml
+# Sandboxfile.yaml
 from: ghcr.io/cirruslabs/ubuntu:latest
 tag: myproj-base
 os: linux
 run:
-  - scripts/01-apt.sh      # файл-скрипт (относительно рецепта)
-  - apt-get install -y curl
+  - scripts/01-tools.sh
+  - echo ready > /tmp/myproj-ready
 ```
 
 ```bash
-vmcrate build                        # соберёт образ myproj-base (остановленная VM)
-vmcrate build --tag myproj-base-v2   # тот же рецепт, другой тег
+vmcrate build -f Sandboxfile.yaml
+vmcrate create worker --image myproj-base --os linux
 ```
 
-Или лениво из compose-файла (`build: Sandboxfile.yaml` у VM — образ строится
-при первом `compose up`, если его ещё нет):
+The builder clones the base, starts it, waits for SSH, installs the sandbox key, runs recipe steps and stops the resulting VM. The stopped VM is the reusable image. Remove an existing tag before rebuilding it. Compose can build on demand with `build:`.
 
-**Результат:** `tag` становится локальной остановленной VM-образом (видна в
-`tart list`, клонируется другими VM); шаги выполняются по порядку внутри
-гостя (Dockerfile-RUN семантика: файл-скрипт или инлайн-команда); build сам
-поднимает VM, ставит ssh-ключ, прогоняет шаги и останавливает. Пересборка
-поверх существующего тега запрещена — `vmcrate rm <tag> -f` сначала.
-В compose: `image` и `build` одновременно — ошибка валидации.
+## UC-10 — Share a compose file with local `.env` values
 
-## UC-10 — Персонализация проекта через .env (один compose на команду)
-
-**Роль:** разработчик в команде; проект с VM описан один раз в git,
-локальные различия (префикс имён, каталог с исходниками, образ) — в
-незакоммиченном `.env`.
-
-```bash
-git clone … && cd myproj            # в репо: vmcrate-compose.yaml + .env.example
-cp .env.example .env                # свои значения, .env не коммитится
+```dotenv
+# .env (do not commit)
+PREFIX=dev-
+SRC_DIR=/Users/me/Dev/project
 ```
-
-`.env`:
-
-```text
-PREFIX=vlad-
-SRC_DIR=/Users/vlad/Dev/myproj
-WEB_IMAGE=ghcr.io/myteam/web:dev
-```
-
-`vmcrate-compose.yaml`:
 
 ```yaml
 settings:
-  prefix: ${PREFIX:?задайте PREFIX в .env}
+  prefix: ${PREFIX:-sandbox-}
 vm:
-  - name: web
-    image: ${WEB_IMAGE}
+  - name: app
+    os: macos
     mounts: ["${SRC_DIR}:work"]
-    links: [db]
-  - name: db
-    os: linux
 ```
 
 ```bash
-vmcrate compose config                # план с подставленными значениями
-vmcrate compose up                    # vlad-web, vlad-db; маунт из SRC_DIR
-IMG=ghcr.io/myteam/web:pr-42 vmcrate compose up  # оболочка сильнее .env
+vmcrate compose config
+vmcrate compose up
 ```
 
-**Результат:** один файл на команду, персональные значения вне git.
-Приоритет как в docker-compose: shell > `.env` > дефолт; `${VAR:?}` роняет
-запуск с понятным текстом, если teammate забыл скопировать `.env.example`.
-Значения подставляются только в host-side поля; `$` внутри гостевых
-`run:`-шагов рецептов разворачивает shell гостя. Секреты — не через `.env`:
-подставленное значение видно в `compose config`; токены — через
-`vmcrate secret set/push`.
+Precedence is shell environment → `.env` → default. `${VAR:?message}` fails if a required value is missing. `compose config` prints interpolated values, so do not place secrets in `.env`; use `secret`/`oauth` commands.
+
+## UC-11 — Set VM resources with defaults or per-VM flags
+
+Set global defaults in `~/.config/vmcrate/config.toml`:
+
+```toml
+default_cpu = 4
+default_memory_mb = 4096
+default_disk_gb = 60
+
+[image]
+macos = "ghcr.io/cirruslabs/macos-tahoe-base:latest"
+linux = "ghcr.io/cirruslabs/ubuntu:latest"
+```
+
+Then create a VM with those defaults, or override them for one VM:
+
+```bash
+vmcrate create worker --os linux
+vmcrate create large-worker --os linux --cpu 8 --memory 8192 --disk 120
+```
+
+Built-in resource defaults are 4 vCPUs, 4096 MiB RAM and 60 GB disk. The backend and guest defaults follow the host: Tart/macOS on macOS and vetu/Linux on Linux. `--cpu`, `--memory` (MiB), `--disk` (GB), `--os` and `--image` override configuration for that VM. Compose entries accept per-VM `cpu`, `memory_mb` and `disk_gb` fields.
+
+## Live verification record
+
+**2026-12-10, macOS Apple Silicon, Tart 2.42.0.** Real CLI runs used a temporary HOME/state and temporary VM names; created guests and generated image were removed afterwards.
+
+- UC-01: macOS guest create/start/keyinstall/exec/mount/stop/rm passed; `uname -m` returned `arm64`, mounted file was readable.
+- UC-02: rw, ro and sanitized mounts were accepted and listed; sanitized copy was built with rsync. Guest-side exclusions were not checked in this run.
+- UC-03: secret set via stdin, push over scp and guest permission `600` passed.
+- UC-04: live provision ran; a second run skipped the matching marker.
+- UC-07: Ubuntu image pulled and Tart Linux guest started; `uname -s` returned `Linux`.
+- UC-08: `info` and `logs` commands were exercised; audit assertions also passed in real Tart E2E.
+- UC-09: first Ubuntu build exposed a race: DHCP IP was returned before SSH port 22 was ready, so key installation exited 255. This was reproduced. vmcrate now waits up to 180 seconds for port 22 by default; a repeat real Ubuntu `vmcrate build` succeeded and produced a stopped image.
+- UC-10: `compose config` validated a Linux guest and project prefix.
+
+The gated real Tart E2E also passed: `VMCRATE_E2E=1 cargo test --test e2e -- --nocapture`. It checked create/start/keyinstall/exec/mount/secret/provision/stop/rm using an isolated HOME.
+
+Not live-verified in that session: full compose-up with two real guests, peer `/etc/hosts` synchronization and `net pair`, OAuth browser authorization, interactive SSH, and vetu on a Linux host. Automated CLI/security tests cover mocked command behavior for these paths but are not live-host evidence.

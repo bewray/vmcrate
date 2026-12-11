@@ -33,6 +33,20 @@ impl Ctx {
 
     /// require_running(): the VM must be running and have an IP.
     pub fn require_running(&self, name: &str) -> Result<String> {
-        api::require_running(&self.cfg, name)
+        api::require_running(&self.config_for_vm(name)?, name)
+    }
+
+    /// Configuration with the backend recorded for one VM. Older metadata
+    /// keeps using the process-wide backend selection.
+    pub fn config_for_vm(&self, name: &str) -> Result<Config> {
+        let mut cfg = self.cfg.clone();
+        if self.state.conf_file(name).exists() {
+            let conf = self.state.read_conf(name)?;
+            if let Some(value) = conf.get("BACKEND") {
+                cfg.backend = crate::backends::BackendKind::parse(value)
+                    .ok_or_else(|| anyhow::anyhow!("VM '{name}' has unknown BACKEND='{value}'"))?;
+            }
+        }
+        Ok(cfg)
     }
 }

@@ -21,28 +21,51 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Cmd {
-    /// verify tart and generate the sandbox SSH key
-    Init,
+    /// Internal owner process for an isolated agent VM.
+    #[command(name = "__sandbox-runtime", hide = true)]
+    SandboxRuntime {
+        #[arg(long, value_name = "PATH")]
+        config: std::path::PathBuf,
+    },
+    /// verify the selected backend and generate the sandbox SSH key
+    Init {
+        /// Select and persist the default backend (tart or vetu/microvm; openvmm is reserved)
+        #[arg(long, value_name = "BACKEND")]
+        backend: Option<String>,
+    },
     /// clone the base image into a new VM
+    #[command(visible_alias = "new")]
     Create {
         name: Option<String>,
+        /// Backend for this VM (tart or vetu/microvm; openvmm is reserved)
+        #[arg(long, value_name = "BACKEND")]
+        backend: Option<String>,
         /// OCI image or local name (default comes from config)
-        #[arg(long)]
+        #[arg(long, help = "Base image (default follows the selected OS and config)")]
         image: Option<String>,
-        /// macos | linux (windows is reserved for a future backend)
-        #[arg(long)]
+        /// macos | linux (windows is reserved)
+        #[arg(
+            long,
+            help = "Guest OS (config default_os; defaults to macos on Tart, linux on vetu)"
+        )]
         os: Option<String>,
         /// guest SSH credentials
         #[arg(long)]
         user: Option<String>,
         #[arg(long)]
         pass: Option<String>,
-        #[arg(long)]
+        #[arg(long, help = "vCPU count (config default_cpu; built-in default: 4)")]
         cpu: Option<String>,
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Memory in MiB (config default_memory_mb; built-in default: 4096)"
+        )]
         memory: Option<String>,
         /// new VM disk size in GB (tart can only grow a disk)
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Disk size in GB (config default_disk_gb; built-in default: 60)"
+        )]
         disk: Option<String>,
         /// Rosetta for Linux guests (x86_64 binaries on ARM)
         #[arg(long)]
@@ -57,9 +80,38 @@ pub enum Cmd {
         #[arg(long)]
         gui: bool,
     },
+    /// Start an isolated Codex/OpenCode agent session in a private guest workspace
+    Run {
+        /// Agent runtime (codex or opencode)
+        #[arg(long)]
+        agent: String,
+        /// Host-side provider configuration (required for Codex)
+        #[arg(long)]
+        provider: Option<String>,
+        /// Git repository root; staged, unstaged, and nonignored untracked files are captured
+        #[arg(long, value_name = "PATH")]
+        workspace: std::path::PathBuf,
+        /// Unique vmcrate sandbox name
+        #[arg(long)]
+        name: String,
+        /// Reuse an existing run only when its complete run identity matches
+        #[arg(long)]
+        reuse: bool,
+        /// Leave the session running after setup and print its attach hint
+        #[arg(long)]
+        detach: bool,
+        /// Pinned guest profile manifest (defaults to the bundled profile)
+        #[arg(long, value_name = "PATH")]
+        profile: Option<std::path::PathBuf>,
+        /// Request trusted-direct alpha mode (currently unavailable in the host-mediated runtime)
+        #[arg(long)]
+        trusted: bool,
+    },
+    /// Attach to a live, vmcrate-owned agent session
+    Attach { name: String },
     /// interactive SSH session into the VM
     Ssh { name: String },
-    /// run a command in the VM over SSH
+    /// run a command over SSH; trailing arguments are literal (use `sh -c` for shell syntax)
     Exec {
         name: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -100,10 +152,54 @@ pub enum Cmd {
     Ps,
     /// download a base image into the local cache
     Pull { image: Option<String> },
+    /// configure host-side provider credentials without sending keys to the guest
+    Provider {
+        #[command(subcommand)]
+        action: ProviderAction,
+    },
+    /// Manage explicit host-mediated egress grants for an owned agent run
+    Policy {
+        #[command(subcommand)]
+        action: PolicyAction,
+    },
+    /// configure opt-in Docker access from a Linux guest (grants host-daemon authority)
+    Docker {
+        #[command(subcommand)]
+        action: DockerAction,
+    },
     /// tail a VM's run log (docker logs)
     Logs { name: String },
+    /// open an interactive dashboard over VMs, events and logs
+    Tui,
+    /// search the structured guest/egress event stream
+    Events {
+        /// only events whose subject or vm field mentions this VM
+        #[arg(long)]
+        vm: Option<String>,
+        /// only events whose kind contains this text
+        #[arg(long)]
+        kind: Option<String>,
+        /// case-insensitive substring search over the raw event
+        #[arg(long)]
+        grep: Option<String>,
+        /// only events newer than this window (e.g. 15m, 2h, 1d)
+        #[arg(long, value_name = "DURATION")]
+        since: Option<String>,
+        /// show at most the last N matching events
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+        /// print the raw JSONL lines
+        #[arg(long)]
+        json: bool,
+    },
     /// show one VM's facts: os, image, state, ip, resources, mounts, secrets
     Info { name: String },
+    /// perform bounded, read-only backend and operation-journal checks for one VM
+    Doctor {
+        /// VM name to inspect
+        #[arg(long, value_name = "NAME")]
+        name: String,
+    },
     /// copy files between the host and the VM (docker cp syntax: vm:path)
     Cp {
         /// host path, or <vm>:<guest path> to read from the guest
@@ -183,6 +279,53 @@ pub enum OsAction {
 }
 
 #[derive(Subcommand)]
+pub enum DockerAction {
+    /// enable Docker access (guest processes gain host-root-equivalent authority)
+    Enable { vm: String },
+    /// disable Docker access for a VM
+    Disable { vm: String },
+}
+
+#[derive(Subcommand)]
+pub enum ProviderAction {
+    /// configure a named provider (OpenAI keys are read from non-TTY stdin)
+    Set {
+        name: String,
+        #[arg(long, value_name = "KIND", help = "openai or local")]
+        kind: String,
+        #[arg(long, value_name = "MODEL")]
+        model: String,
+        /// Port of an explicitly chosen local Responses fixture/provider
+        #[arg(long, requires = "kind")]
+        port: Option<u16>,
+    },
+    /// list provider IDs and non-secret settings
+    List,
+    /// remove a provider and its host-only credential
+    Rm { name: String },
+}
+
+#[derive(Subcommand)]
+pub enum PolicyAction {
+    /// Grant one hostname and port for a bounded number of seconds
+    Allow {
+        name: String,
+        #[arg(long)]
+        host: String,
+        #[arg(long)]
+        port: u16,
+        #[arg(long, value_name = "SECONDS")]
+        ttl: u64,
+    },
+    /// Revoke a grant by its returned ID
+    Revoke {
+        name: String,
+        #[arg(long)]
+        id: String,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum SecretAction {
     /// store a secret read from stdin (the value never goes through argv)
     Set { key: String },
@@ -259,7 +402,7 @@ pub enum ComposeAction {
     Restart,
     /// stop and delete every VM with its metadata
     Down,
-    /// run a command in one VM of the project
+    /// run a command in one VM; trailing arguments are literal (use `sh -c` for shell syntax)
     Exec {
         vm: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -267,7 +410,7 @@ pub enum ComposeAction {
     },
     /// show the tail of a VM's tart run log
     Logs { vm: String },
-    /// guest-to-guest networking for links (ROADMAP 4.2)
+    /// managed guest-to-guest networking for linked Tart VMs
     Net {
         #[command(subcommand)]
         action: NetAction,

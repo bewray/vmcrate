@@ -40,11 +40,13 @@ pub const DEFAULT_SECRET_PATTERNS: &str = ".ssh .aws .gnupg .kube .docker .netrc
 /// Default values.
 const DEF_TART_BIN: &str = "tart";
 const DEF_VETU_BIN: &str = "vetu";
+const DEF_OPENVMM_BIN: &str = "openvmm";
 const DEF_VM_NAME_PREFIX: &str = "sandbox-";
 const DEF_IMAGE: &str = "ghcr.io/cirruslabs/macos-tahoe-base:latest";
 /// Catalog default for Linux guests (cirruslabs/linux-image-templates).
 const DEF_LINUX_IMAGE: &str = "ghcr.io/cirruslabs/ubuntu:latest";
-const DEF_OS: &str = "macos";
+const DEF_MACOS_OS: &str = "macos";
+const DEF_LINUX_OS: &str = "linux";
 const DEF_SSH_USER: &str = "admin";
 const DEF_SSH_PASSWORD: &str = "admin";
 const DEF_CPU: &str = "4";
@@ -65,6 +67,8 @@ pub struct Config {
     pub tart_bin: String,
     /// The vetu backend binary (VETU_BIN; only meaningful with BACKEND=vetu).
     pub vetu_bin: String,
+    /// The OpenVMM backend binary (OPENVMM_BIN; only meaningful with BACKEND=openvmm).
+    pub openvmm_bin: String,
     /// Which hypervisor backend drives the VMs (BACKEND). Reserved kinds
     /// (`avf`, `qemu`) parse fine and fail closed at the first API call.
     pub backend: BackendKind,
@@ -261,6 +265,7 @@ pub fn split_patterns(raw: &str) -> Vec<String> {
 struct RawConfig {
     tart_bin: Option<String>,
     vetu_bin: Option<String>,
+    openvmm_bin: Option<String>,
     backend: Option<String>,
     locale: Option<String>,
     vm_name_prefix: Option<String>,
@@ -294,6 +299,7 @@ impl RawConfig {
         match key {
             "TART_BIN" => self.tart_bin = Some(val),
             "VETU_BIN" => self.vetu_bin = Some(val),
+            "OPENVMM_BIN" => self.openvmm_bin = Some(val),
             "BACKEND" => self.backend = Some(val),
             "LOCALE" => self.locale = Some(val),
             "VM_NAME_PREFIX" => self.vm_name_prefix = Some(val),
@@ -329,6 +335,7 @@ impl RawConfig {
         const KEYS: &[&str] = &[
             "TART_BIN",
             "VETU_BIN",
+            "OPENVMM_BIN",
             "BACKEND",
             "VM_NAME_PREFIX",
             "DEFAULT_IMAGE",
@@ -371,7 +378,9 @@ impl RawConfig {
         let backend = match self.backend.as_deref() {
             None => crate::backends::default_backend(),
             Some(s) => BackendKind::parse(s).ok_or_else(|| {
-                anyhow::anyhow!("BACKEND='{s}': must be tart (reserved: avf, qemu, vetu)")
+                anyhow::anyhow!(
+                    "BACKEND='{s}': expected tart, vetu, or openvmm (avf and qemu are reserved)"
+                )
             })?,
         };
         // unset → the system LANG decides (ru* → Russian, else English)
@@ -408,12 +417,19 @@ impl RawConfig {
         Ok(Config {
             tart_bin: v(&self.tart_bin, DEF_TART_BIN),
             vetu_bin: v(&self.vetu_bin, DEF_VETU_BIN),
+            openvmm_bin: v(&self.openvmm_bin, DEF_OPENVMM_BIN),
             backend,
             locale,
             vm_name_prefix: v(&self.vm_name_prefix, DEF_VM_NAME_PREFIX),
             image_macos: v(&self.image_macos, &default_image),
             image_linux: v(&self.image_linux, DEF_LINUX_IMAGE),
-            default_os: v(&self.default_os, DEF_OS),
+            default_os: v(
+                &self.default_os,
+                match backend {
+                    BackendKind::Vetu => DEF_LINUX_OS,
+                    _ => DEF_MACOS_OS,
+                },
+            ),
             default_ssh_user: v(&self.default_ssh_user, DEF_SSH_USER),
             default_ssh_password: v(&self.default_ssh_password, DEF_SSH_PASSWORD),
             default_cpu: v(&self.default_cpu, DEF_CPU),
@@ -529,6 +545,15 @@ mod tests {
         assert_eq!(cfg.secret_policy, SecretPolicy::Deny);
         assert_eq!(cfg.secret_scan_depth, 4);
         assert_eq!(cfg.ip_wait_seconds, 180);
+        assert_eq!(cfg.backend, crate::backends::default_backend());
+        assert_eq!(
+            cfg.default_os,
+            if cfg.backend == BackendKind::Vetu {
+                "linux"
+            } else {
+                "macos"
+            }
+        );
     }
 
     #[test]
@@ -678,5 +703,42 @@ mod tests {
         let m = toml_to_map(doc);
         assert_eq!(m["IMAGE_LINUX"], "ghcr.io/x/ubuntu:24.04");
         assert_eq!(m["STATE_DIR"], "/s");
+    }
+
+    // ---- OPENVMM_BIN config parsing -----------------------------------------
+
+    #[test]
+    fn openvmm_bin_defaults_to_openvmm() {
+        let raw = RawConfig::default();
+        let cfg = raw.resolve().unwrap();
+        assert_eq!(cfg.openvmm_bin, "openvmm");
+    }
+
+    #[test]
+    fn openvmm_bin_from_toml_key() {
+        let mut raw = RawConfig::default();
+        raw.set_by_key("OPENVMM_BIN", "/usr/local/bin/openvmm".to_string());
+        let cfg = raw.resolve().unwrap();
+        assert_eq!(cfg.openvmm_bin, "/usr/local/bin/openvmm");
+    }
+
+    #[test]
+    fn openvmm_bin_from_vmcrate_env() {
+        let mut raw = RawConfig::default();
+        let getenv =
+            |k: &str| (k == "VMCRATE_OPENVMM_BIN").then(|| "/opt/openvmm/bin/openvmm".to_string());
+        raw.apply_env(&getenv);
+        let cfg = raw.resolve().unwrap();
+        assert_eq!(cfg.openvmm_bin, "/opt/openvmm/bin/openvmm");
+    }
+
+    #[test]
+    fn openvmm_bin_env_wins_over_toml() {
+        let mut raw = RawConfig::default();
+        raw.set_by_key("OPENVMM_BIN", "/from/toml".to_string());
+        let getenv = |k: &str| (k == "VMCRATE_OPENVMM_BIN").then(|| "/from/env".to_string());
+        raw.apply_env(&getenv);
+        let cfg = raw.resolve().unwrap();
+        assert_eq!(cfg.openvmm_bin, "/from/env");
     }
 }

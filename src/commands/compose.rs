@@ -40,7 +40,7 @@ pub fn run(
     }
     match action {
         ComposeAction::Config => config(ctx, &compose, &env),
-        ComposeAction::Pull => pull(ctx, &compose),
+        ComposeAction::Pull => pull(ctx, &compose, &env),
         ComposeAction::Up {
             profiles,
             vms,
@@ -73,7 +73,7 @@ fn load_project(
 ) -> Result<(Compose, crate::envfile::EnvSource, Vec<String>)> {
     if !path.is_file() {
         bail!(
-            "no compose file at {} — create one (see ROADMAP 4.1) or pass -f",
+            "no compose file at {} — create one (see wiki/compose.md) or pass -f",
             path.display()
         );
     }
@@ -91,6 +91,27 @@ fn abs_path(base: &Path, p: &str) -> String {
     } else {
         base.join(candidate).to_string_lossy().to_string()
     }
+}
+
+fn service_config(
+    ctx: &Ctx,
+    project: &Compose,
+    spec: &crate::compose::VmSpec,
+) -> crate::config::Config {
+    let backend = project.effective_backend(&ctx.cfg, spec);
+    let mut cfg = ctx.cfg.clone();
+    cfg.backend = backend;
+    // An explicit per-service backend override gets that backend's guest OS
+    // default when the service leaves `os` unset. Services inheriting the
+    // process default keep the user's configured default OS.
+    if spec.backend.is_some() && backend != ctx.cfg.backend {
+        cfg.default_os = match backend {
+            crate::backends::BackendKind::Vetu => "linux",
+            _ => "macos",
+        }
+        .to_string();
+    }
+    cfg
 }
 
 /// Mount specs keep their PATH[:ALIAS][:flags] syntax; only the host part
@@ -134,6 +155,7 @@ fn create_opts(
 ) -> Result<crate::commands::create::CreateOpts> {
     Ok(crate::commands::create::CreateOpts {
         name: Some(project.full_name(&ctx.cfg, spec)),
+        backend: Some(project.effective_backend(&ctx.cfg, spec)),
         exact_name: true,
         image: Some(image.to_string()),
         os: Some(os.to_string()),
@@ -157,26 +179,41 @@ fn resolve_image(
     env: &EnvSource,
     spec: &crate::compose::VmSpec,
 ) -> Result<String> {
+    let service_cfg = service_config(ctx, project, spec);
+    let backend = service_cfg.backend;
     match &spec.build {
         Some(b) => {
             let path = abs_path(&project.base_dir, b);
             let mut warnings = Vec::new();
-            let recipe = crate::buildfile::load(Path::new(&path), env, &mut warnings)
+            let mut recipe = crate::buildfile::load(Path::new(&path), env, &mut warnings)
                 .with_context(|| format!("cannot load the build recipe {path}"))?;
             for w in &warnings {
                 ui::warn(w);
             }
-            if crate::api::vm_exists(&ctx.cfg, &recipe.tag)? {
+            let expected_os = project.effective_os(&service_cfg, spec)?;
+            if let Some(recipe_os) = &recipe.os {
+                if crate::platform::validate_guest_os(recipe_os)?.as_conf() != expected_os {
+                    bail!(
+                        "VM '{}': build recipe OS '{}' does not match service OS '{}'",
+                        spec.name,
+                        recipe_os,
+                        expected_os
+                    );
+                }
+            } else {
+                recipe.os = Some(expected_os);
+            }
+            if crate::api::vm_exists(&service_cfg, &recipe.tag)? {
                 ui::info(format!(
                     "project: image '{}' already exists — skipping build",
                     recipe.tag
                 ));
             } else {
-                crate::commands::build::build_recipe(ctx, &recipe, &recipe.tag)?;
+                crate::commands::build::build_recipe(ctx, &recipe, &recipe.tag, Some(backend))?;
             }
             Ok(recipe.tag)
         }
-        None => project.effective_image(&ctx.cfg, spec),
+        None => project.effective_image(&service_cfg, spec),
     }
 }
 
@@ -211,6 +248,25 @@ fn handle_failure(
     }
 }
 
+fn validate_local_image_backend(
+    cfg: &crate::config::Config,
+    state: &crate::state::State,
+    image: &str,
+    requested: crate::backends::BackendKind,
+) -> Result<()> {
+    if crate::security::check_vm_name(image).is_ok() && state.conf_file(image).is_file() {
+        let actual = crate::api::vm_backend_kind(cfg, image)?;
+        if actual != requested {
+            bail!(
+                "local image VM '{image}' belongs to backend '{}'; service requests '{}', and cross-backend cloning is unsupported",
+                actual.as_conf(),
+                requested.as_conf()
+            );
+        }
+    }
+    Ok(())
+}
+
 /// compose up: create the missing VMs level by level (deps first), start each
 /// level in parallel (the IP waits overlap), then wire the per-VM extras:
 /// keyinstall, secrets, provision steps.
@@ -225,6 +281,94 @@ fn up(
 ) -> Result<i32> {
     let selected = compose.filter_profiles(compose.select(wanted)?, profiles);
     let levels = compose.topo_levels(&selected)?;
+    validate_links(compose, &selected, &ctx.cfg)?;
+    // Validate the entire selected plan before the first pull, clone or start.
+    // Backend capability mistakes should not leave a half-created project.
+    for spec in &selected {
+        let service_cfg = service_config(ctx, compose, spec);
+        crate::api::backend_host_supported_for_kind(&ctx.cfg, service_cfg.backend)?;
+        crate::api::require_backend(&service_cfg)?;
+        let os = compose.effective_os(&service_cfg, spec)?;
+        if os == "windows" {
+            if keep_going {
+                continue;
+            }
+            bail!(
+                "VM '{}': Windows guests are not supported yet (Tart supports macOS/Linux guests; vetu supports Linux guests)",
+                spec.name
+            );
+        }
+        let guest = crate::platform::validate_guest_os(&os)?;
+        crate::api::guest_supported_for_backend(&ctx.cfg, service_cfg.backend, guest)?;
+        let mounts = absolutize_mounts(&compose.base_dir, &spec.mounts)?;
+        let parsed = crate::mounts::parse_mount_specs(&mounts)?;
+        crate::mounts::check_alias_collisions(&parsed)?;
+        for mount in &parsed {
+            crate::security::check_mount(&service_cfg, Path::new(&mount.host), &mount.flags)?;
+        }
+        let requested_mounts: Vec<_> = parsed
+            .iter()
+            .map(|m| crate::state::Mount {
+                host: m.host.clone(),
+                alias: m.alias.clone(),
+                flags: m.flags.clone(),
+            })
+            .collect();
+        crate::api::validate_features_for_backend(
+            &ctx.cfg,
+            service_cfg.backend,
+            false,
+            if spec.rosetta { "yes" } else { "no" },
+            &requested_mounts,
+        )?;
+        if let Some(image) = &spec.image {
+            validate_local_image_backend(&ctx.cfg, &ctx.state, image, service_cfg.backend)?;
+        }
+        if spec.auto_provision && !no_provision {
+            for script in &spec.provision {
+                let path = abs_path(&compose.base_dir, script);
+                if !Path::new(&path).is_file() {
+                    bail!(
+                        "VM '{}': provision script does not exist: {path}",
+                        spec.name
+                    );
+                }
+            }
+        }
+        if let Some(path) = &spec.build {
+            let path = abs_path(&compose.base_dir, path);
+            let mut warnings = Vec::new();
+            let recipe = crate::buildfile::load(Path::new(&path), env, &mut warnings)
+                .with_context(|| format!("cannot load the build recipe {path}"))?;
+            crate::security::check_vm_name(&recipe.tag)?;
+            let recipe_guest = match recipe.os.as_deref() {
+                Some(os) => crate::platform::validate_guest_os(os)?,
+                None => guest,
+            };
+            if recipe_guest != guest {
+                bail!(
+                    "VM '{}': build recipe OS '{}' does not match service OS '{}'",
+                    spec.name,
+                    recipe_guest.as_conf(),
+                    guest.as_conf()
+                );
+            }
+            crate::api::guest_supported_for_backend(&ctx.cfg, service_cfg.backend, recipe_guest)?;
+            validate_local_image_backend(&ctx.cfg, &ctx.state, &recipe.from, service_cfg.backend)?;
+            if ctx.state.conf_file(&recipe.tag).is_file() {
+                let tag_backend = crate::api::vm_backend_kind(&ctx.cfg, &recipe.tag)?;
+                if tag_backend != service_cfg.backend {
+                    bail!(
+                        "build tag '{}' already belongs to backend '{}', but service '{}' requests '{}'",
+                        recipe.tag,
+                        tag_backend.as_conf(),
+                        spec.name,
+                        service_cfg.backend.as_conf()
+                    );
+                }
+            }
+        }
+    }
     let mut failed: Vec<String> = Vec::new();
 
     for (li, level) in levels.iter().enumerate() {
@@ -241,15 +385,25 @@ fn up(
         // create sequentially: tart clone is heavy I/O and tart has no locking
         for spec in level {
             let name = compose.full_name(&ctx.cfg, spec);
-            let os = compose.effective_os(&ctx.cfg, spec)?;
+            let service_cfg = service_config(ctx, compose, spec);
+            let os = compose.effective_os(&service_cfg, spec)?;
             if os == "windows" {
                 let res = Err(anyhow!(
-                    "VM '{name}': windows guests are not supported yet (tart runs macOS and Linux guests)"
+                    "VM '{name}': Windows guests are not supported yet (Tart supports macOS/Linux guests; vetu supports Linux guests)"
                 ));
                 handle_failure(&spec.name, res, keep_going, &mut failed)?;
                 continue;
             }
-            if crate::api::vm_exists(&ctx.cfg, &name)? {
+            if crate::api::vm_exists(&service_cfg, &name)? {
+                let actual = crate::api::vm_backend_kind(&service_cfg, &name)?;
+                if actual != service_cfg.backend {
+                    bail!(
+                        "compose service '{}' exists on backend '{}' but requests '{}'",
+                        name,
+                        actual.as_conf(),
+                        service_cfg.backend.as_conf()
+                    );
+                }
                 ui::info(format!(
                     "compose: '{name}' already exists — skipping create"
                 ));
@@ -266,7 +420,7 @@ fn up(
         }
 
         // start the level in parallel — every thread waits for its own IP
-        let results = thread::scope(|s| {
+        let results = thread::scope(|s| -> Result<Vec<(String, Result<i32>)>> {
             let handles: Vec<_> = level
                 .iter()
                 .map(|spec| {
@@ -285,9 +439,12 @@ fn up(
                 .collect();
             handles
                 .into_iter()
-                .map(|h| h.join().expect("compose up thread panicked"))
-                .collect::<Vec<(String, Result<i32>)>>()
-        });
+                .map(|h| {
+                    h.join()
+                        .map_err(|_| anyhow!("compose up worker thread panicked"))
+                })
+                .collect::<Result<Vec<_>>>()
+        })?;
         for (vm, res) in results {
             handle_failure(&vm, res, keep_going, &mut failed)?;
         }
@@ -305,7 +462,12 @@ fn up(
     }
 
     // wire the links: every linked guest gets a managed /etc/hosts block
-    let map = crate::net::links_map(compose, &ctx.cfg, &ctx.state);
+    let active = Compose {
+        prefix: compose.prefix.clone(),
+        vms: selected.iter().map(|spec| (*spec).clone()).collect(),
+        base_dir: compose.base_dir.clone(),
+    };
+    let map = crate::net::links_map(&active, &ctx.cfg, &ctx.state);
     if !map.is_empty() {
         let (synced, skipped) = crate::net::sync_all(&ctx.cfg, &ctx.state, &map)?;
         ui::info(format!(
@@ -376,6 +538,46 @@ fn post_up(
     Ok(())
 }
 
+/// Managed host-file links work only when every endpoint uses Tart's shared
+/// NAT network. Validate both ends before creating any service.
+fn validate_links(
+    compose: &Compose,
+    selected: &[&crate::compose::VmSpec],
+    cfg: &crate::config::Config,
+) -> Result<()> {
+    use crate::backends::BackendKind;
+    let selected_names: Vec<&str> = selected.iter().map(|s| s.name.as_str()).collect();
+    for spec in selected.iter().copied().filter(|s| !s.links.is_empty()) {
+        for peer_name in &spec.links {
+            let peer = compose
+                .vms
+                .iter()
+                .find(|s| s.name == *peer_name)
+                .expect("validated link");
+            let a = compose.effective_backend(cfg, spec);
+            let b = compose.effective_backend(cfg, peer);
+            if a != BackendKind::Tart || b != BackendKind::Tart {
+                bail!(
+                    "managed link '{} -> {}' requires both services to use Tart (got {} and {})",
+                    spec.name,
+                    peer.name,
+                    a.as_conf(),
+                    b.as_conf()
+                );
+            }
+            if !selected_names.contains(&peer.name.as_str()) {
+                bail!(
+                    "managed link '{} -> {}' cannot be synchronized because the peer is excluded by profile or --vm selection",
+                    spec.name,
+                    peer.name
+                );
+            }
+            crate::api::require_peer_network_for_backend(cfg, a)?;
+        }
+    }
+    Ok(())
+}
+
 /// compose restart: stop+start every VM of the project (docker compose
 /// restart). Stopped VMs are simply started.
 fn restart_all(ctx: &Ctx, compose: &Compose) -> Result<i32> {
@@ -426,23 +628,48 @@ fn logs(ctx: &Ctx, compose: &Compose, vm: &str) -> Result<i32> {
 }
 
 /// compose pull: every effective image, deduplicated.
-fn pull(ctx: &Ctx, compose: &Compose) -> Result<i32> {
-    let mut images: Vec<String> = Vec::new();
+fn pull(ctx: &Ctx, compose: &Compose, env: &EnvSource) -> Result<i32> {
+    let mut images: Vec<(crate::backends::BackendKind, String)> = Vec::new();
     for spec in &compose.vms {
-        let image = compose.effective_image(&ctx.cfg, spec)?;
-        if !images.contains(&image) {
-            images.push(image);
+        let backend = compose.effective_backend(&ctx.cfg, spec);
+        let mut service_cfg = ctx.cfg.clone();
+        service_cfg.backend = backend;
+        if spec.backend.is_some() && backend != ctx.cfg.backend {
+            service_cfg.default_os = match backend {
+                crate::backends::BackendKind::Vetu => "linux",
+                _ => "macos",
+            }
+            .to_string();
+        }
+        let image = if let Some(path) = &spec.build {
+            let recipe_path = abs_path(&compose.base_dir, path);
+            let mut warnings = Vec::new();
+            let from = crate::buildfile::load(Path::new(&recipe_path), env, &mut warnings)
+                .with_context(|| format!("cannot load the build recipe {recipe_path}"))?
+                .from;
+            for warning in warnings {
+                ui::warn(warning);
+            }
+            from
+        } else {
+            compose.effective_image(&service_cfg, spec)?
+        };
+        crate::api::backend_host_supported_for_kind(&ctx.cfg, backend)?;
+        if !images.contains(&(backend, image.clone())) {
+            images.push((backend, image));
         }
     }
-    for image in images {
+    for (backend, image) in images {
+        let mut service_cfg = ctx.cfg.clone();
+        service_cfg.backend = backend;
         // an image already present locally needs no download (the same rule
         // create follows before cloning)
-        if crate::api::vm_exists(&ctx.cfg, &image)? {
+        if crate::api::vm_exists(&service_cfg, &image)? {
             ui::info(format!("{image} is already local — skipping"));
             continue;
         }
         ui::info(format!("pulling {image}..."));
-        crate::api::pull(&ctx.cfg, &image)?;
+        crate::api::pull_for_backend(&ctx.cfg, backend, &image)?;
     }
     Ok(0)
 }
@@ -452,7 +679,12 @@ fn config(ctx: &Ctx, compose: &Compose, env: &EnvSource) -> Result<i32> {
     for spec in &compose.vms {
         let name = compose.full_name(&ctx.cfg, spec);
         println!("vm {}:", name);
-        println!("  os: {}", compose.effective_os(&ctx.cfg, spec)?);
+        let service_cfg = service_config(ctx, compose, spec);
+        println!("  os: {}", compose.effective_os(&service_cfg, spec)?);
+        println!(
+            "  backend: {}",
+            compose.effective_backend(&ctx.cfg, spec).as_conf()
+        );
         if let Some(b) = &spec.build {
             let recipe_path = abs_path(&compose.base_dir, b);
             println!("  build: {recipe_path}");
@@ -466,7 +698,7 @@ fn config(ctx: &Ctx, compose: &Compose, env: &EnvSource) -> Result<i32> {
                 ui::warn(w);
             }
         } else {
-            println!("  image: {}", compose.effective_image(&ctx.cfg, spec)?);
+            println!("  image: {}", compose.effective_image(&service_cfg, spec)?);
         }
         if let Some(cpu) = &spec.cpu {
             println!("  cpu: {cpu}");
@@ -509,6 +741,10 @@ fn config(ctx: &Ctx, compose: &Compose, env: &EnvSource) -> Result<i32> {
 /// Guest-to-guest networking: hosts blocks from the compose links.
 fn net(ctx: &Ctx, compose: &Compose, action: NetAction) -> Result<i32> {
     let map = crate::net::links_map(compose, &ctx.cfg, &ctx.state);
+    if map.values().any(|peers| !peers.is_empty()) {
+        let selected: Vec<_> = compose.vms.iter().collect();
+        validate_links(compose, &selected, &ctx.cfg)?;
+    }
     match action {
         NetAction::Status => crate::net::status(&ctx.cfg, &ctx.state, &map),
         NetAction::Sync => {

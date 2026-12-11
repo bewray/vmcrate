@@ -12,6 +12,7 @@ use std::path::Path;
 #[derive(Default)]
 pub struct CreateOpts {
     pub name: Option<String>,
+    pub backend: Option<crate::backends::BackendKind>,
     /// The name is already final (compose projects carry their own prefix) —
     /// skip the global prefix normalisation.
     pub exact_name: bool,
@@ -27,7 +28,16 @@ pub struct CreateOpts {
 }
 
 pub fn run(ctx: &Ctx, o: CreateOpts) -> Result<i32> {
-    let cfg = &ctx.cfg;
+    let mut selected_cfg = ctx.cfg.clone();
+    if let Some(kind) = o.backend {
+        selected_cfg.backend = kind;
+        selected_cfg.default_os = match selected_cfg.backend {
+            crate::backends::BackendKind::Vetu => "linux",
+            _ => "macos",
+        }
+        .to_string();
+    }
+    let cfg = &selected_cfg;
     let Some(raw) = o.name else {
         bail!("provide a name: vmcrate create <name>");
     };
@@ -60,11 +70,15 @@ pub fn run(ctx: &Ctx, o: CreateOpts) -> Result<i32> {
     // KEY=value entries (the name itself was validated above)
     security::check_ssh_user(&user)?;
     security::check_conf_value("SSH_PASSWORD", &pass)?;
+    validate_positive_integer("--cpu", &cpu, "vCPU")?;
+    validate_positive_integer("--memory", &mem, "MiB")?;
     validate_disk_gb(&disk)?;
     let guest = crate::platform::validate_guest_os(&os_raw)?;
     let os = guest.as_conf().to_string();
     // the backend capability gate comes before any state is created
-    api::guest_supported(&ctx.cfg, guest)?;
+    api::guest_supported(cfg, guest)?;
+    // and before any pull/clone: the host OS must be able to run the backend
+    api::backend_host_supported_for_kind(cfg, cfg.backend)?;
     // No --image: take the per-OS default, so `--os linux` no longer clones
     // the macOS image (the old independent-defaults bug).
     let image = match o.image {
@@ -82,6 +96,15 @@ pub fn run(ctx: &Ctx, o: CreateOpts) -> Result<i32> {
     };
     // the image is stored as a conf value — same single-line rule
     security::check_conf_value("BASE_IMAGE", &image)?;
+    if crate::security::check_vm_name(&image).is_ok()
+        && ctx.state.conf_file(&image).is_file()
+        && crate::api::vm_backend_kind(cfg, &image)? != cfg.backend
+    {
+        bail!(
+            "local image VM '{image}' belongs to backend '{}'; cross-backend cloning is unsupported",
+            crate::api::vm_backend_kind(cfg, &image)?.as_conf()
+        );
+    }
     if o.rosetta && !guest.supports_rosetta() {
         ui::warn(i18n::t("create.rosetta_warn"));
     }
@@ -90,8 +113,22 @@ pub fn run(ctx: &Ctx, o: CreateOpts) -> Result<i32> {
     // parse and validate mounts BEFORE cloning — never leave a half-dead VM
     let specs = crate::mounts::parse_mount_specs(&o.mounts)?;
     crate::mounts::check_alias_collisions(&specs)?;
+    let requested_mounts: Vec<_> = specs
+        .iter()
+        .map(|s| crate::state::Mount {
+            host: s.host.clone(),
+            alias: s.alias.clone(),
+            flags: s.flags.clone(),
+        })
+        .collect();
+    api::validate_features(
+        cfg,
+        false,
+        if o.rosetta { "yes" } else { "no" },
+        &requested_mounts,
+    )?;
     for s in &specs {
-        security::check_mount(&ctx.cfg, Path::new(&s.host), &s.flags)?;
+        security::check_mount(cfg, Path::new(&s.host), &s.flags)?;
     }
 
     // an OCI reference missing locally gets pulled (registry images are compressed)
@@ -118,6 +155,7 @@ pub fn run(ctx: &Ctx, o: CreateOpts) -> Result<i32> {
     }
 
     let mut kv: BTreeMap<String, String> = BTreeMap::new();
+    kv.insert("BACKEND".to_string(), cfg.backend.as_conf().to_string());
     kv.insert("BASE_IMAGE".to_string(), image.clone());
     kv.insert("OS".to_string(), os.clone());
     kv.insert("SSH_USER".to_string(), user);
@@ -134,14 +172,7 @@ pub fn run(ctx: &Ctx, o: CreateOpts) -> Result<i32> {
     std::fs::write(ctx.state.mounts_file(&name), "")?;
 
     for s in &specs {
-        crate::mounts::add_mount(
-            &ctx.cfg,
-            &ctx.state,
-            &name,
-            &s.host,
-            Some(&s.alias),
-            &s.flags,
-        )?;
+        crate::mounts::add_mount(cfg, &ctx.state, &name, &s.host, Some(&s.alias), &s.flags)?;
     }
 
     ui::info(i18n::t_params(
@@ -191,10 +222,18 @@ fn image_family_hint(image: &str) -> Option<crate::platform::GuestOs> {
     }
 }
 
-/// --disk: an integer number of GB (for `tart set --disk-size`).
+/// CPU and memory are positive integer quantities understood by the backend.
+fn validate_positive_integer(flag: &str, value: &str, unit: &str) -> Result<()> {
+    if value.parse::<u32>().ok().is_none_or(|parsed| parsed == 0) {
+        bail!("{flag} '{value}': expected a positive integer in {unit}");
+    }
+    Ok(())
+}
+
+/// --disk: a positive integer number of GB (for `tart set --disk-size`).
 fn validate_disk_gb(s: &str) -> Result<()> {
-    if s.is_empty() || !s.chars().all(|c| c.is_ascii_digit()) {
-        bail!("--disk '{s}': expected a size in GB — an integer (e.g. 60)");
+    if s.parse::<u32>().ok().is_none_or(|parsed| parsed == 0) {
+        bail!("--disk '{s}': expected a size in GB as a positive integer (e.g. 60)");
     }
     Ok(())
 }
@@ -269,10 +308,21 @@ mod tests {
     fn disk_validation() {
         assert!(validate_disk_gb("60").is_ok());
         assert!(validate_disk_gb("128").is_ok());
+        assert!(validate_disk_gb("0").is_err());
         assert!(validate_disk_gb("").is_err());
         assert!(validate_disk_gb("60GB").is_err());
         assert!(validate_disk_gb("-5").is_err());
         assert!(validate_disk_gb("6 0").is_err());
+    }
+
+    #[test]
+    fn resource_values_must_be_positive_integers() {
+        for value in ["1", "4", "4096"] {
+            assert!(validate_positive_integer("--cpu", value, "vCPU").is_ok());
+        }
+        for value in ["", "0", "4.5", "4GB", "-1", "4294967296"] {
+            assert!(validate_positive_integer("--memory", value, "MiB").is_err());
+        }
     }
 
     #[test]

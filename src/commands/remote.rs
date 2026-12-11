@@ -20,7 +20,7 @@ pub fn ssh_named(ctx: &Ctx, name: &str) -> Result<i32> {
     let ip = ctx.require_running(name)?;
     let user = ctx.state.conf_value(name, "SSH_USER", "")?;
     let status = Command::new("ssh")
-        .args(ssh_opts(&ctx.state))
+        .args(ssh_opts(&ctx.state, name))
         .arg(format!("{user}@{ip}"))
         .status()
         .context("failed to spawn ssh")?;
@@ -36,18 +36,24 @@ pub fn exec(ctx: &Ctx, raw_name: &str, command: Vec<String>) -> Result<i32> {
 pub fn exec_named(ctx: &Ctx, name: &str, command: Vec<String>) -> Result<i32> {
     let ip = ctx.require_running(name)?;
     let user = ctx.state.conf_value(name, "SSH_USER", "")?;
-    // `ssh … user@ip "$@"` semantics: an empty list is passed as ""
+    // Preserve the legacy no-command behavior: OpenSSH receives an empty
+    // remote command, while non-empty vectors use one POSIX-quoted command.
     let command = if command.is_empty() {
         vec![String::new()]
     } else {
         command
     };
+    let remote_command = if command.len() == 1 && command[0].is_empty() {
+        String::new()
+    } else {
+        crate::ssh::quote_remote_argv(&command)
+    };
     let status = Command::new("ssh")
-        .args(ssh_opts(&ctx.state))
+        .args(ssh_opts(&ctx.state, name))
         .arg("-o")
         .arg("BatchMode=yes")
         .arg(format!("{user}@{ip}"))
-        .args(&command)
+        .arg(remote_command)
         .status()
         .context("failed to spawn ssh")?;
     Ok(exit_code(&status))

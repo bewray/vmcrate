@@ -63,6 +63,7 @@ pub fn store_bytes(state: &State, vm: &str, key: &str, value: &[u8]) -> Result<u
     if value.is_empty() {
         bail!("empty secret value — pipe it via stdin or use `secret setf`");
     }
+    let _lock = crate::store_lock::StoreLock::secrets(state, vm)?;
     crate::fsx::write_bytes_atomic(&state.secret_file(vm, key), value, 0o600)?;
     if let Ok(s) = std::str::from_utf8(value) {
         register(s);
@@ -72,19 +73,28 @@ pub fn store_bytes(state: &State, vm: &str, key: &str, value: &[u8]) -> Result<u
 
 /// Secret names and sizes — never values.
 pub fn list(state: &State, vm: &str) -> Vec<(String, u64)> {
-    let Ok(entries) = fs::read_dir(state.secrets_dir(vm)) else {
-        return Vec::new();
+    list_checked(state, vm).unwrap_or_default()
+}
+
+/// Secret names and sizes, failing visibly if the store cannot be inspected.
+pub fn list_checked(state: &State, vm: &str) -> Result<Vec<(String, u64)>> {
+    let _lock = crate::store_lock::StoreLock::secrets(state, vm)?;
+    let entries = match fs::read_dir(state.secrets_dir(vm)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
     };
     let mut out: Vec<(String, u64)> = entries
-        .flatten()
+        .collect::<std::io::Result<Vec<_>>>()?
+        .into_iter()
         .filter(|e| e.path().is_file())
-        .map(|e| {
-            let size = e.metadata().map(|m| m.len()).unwrap_or(0);
-            (e.file_name().to_string_lossy().to_string(), size)
+        .map(|e| -> Result<_> {
+            let size = e.metadata()?.len();
+            Ok((e.file_name().to_string_lossy().to_string(), size))
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
     out.sort();
-    out
+    Ok(out)
 }
 
 /// Remove the host-side secret; false when it did not exist.
@@ -92,6 +102,7 @@ pub fn remove(state: &State, vm: &str, key: &str) -> Result<bool> {
     if !valid_key(key) {
         bail!("secret name '{key}': invalid");
     }
+    let _lock = crate::store_lock::StoreLock::secrets(state, vm)?;
     let f = state.secret_file(vm, key);
     if !f.is_file() {
         return Ok(false);
@@ -103,7 +114,7 @@ pub fn remove(state: &State, vm: &str, key: &str) -> Result<bool> {
 /// Run one BatchMode ssh command in the guest (the key must be installed).
 fn run_ssh(state: &State, vm: &str, ip: &str, user: &str, remote: &str) -> Result<()> {
     let out = Command::new("ssh")
-        .args(crate::ssh::ssh_opts(state))
+        .args(crate::ssh::ssh_opts(state, vm))
         .args(["-o", "BatchMode=yes"])
         .arg(format!("{user}@{ip}"))
         .arg(remote)
@@ -158,7 +169,7 @@ pub fn push(cfg: &Config, state: &State, vm: &str, only: Option<&str>) -> Result
         let src = state.secret_file(vm, k);
         let dest = format!("{user}@{ip}:{dir}/{k}");
         let status = Command::new("scp")
-            .args(crate::ssh::ssh_opts(state))
+            .args(crate::ssh::ssh_opts(state, vm))
             .args(["-o", "BatchMode=yes"])
             .arg(&src)
             .arg(&dest)

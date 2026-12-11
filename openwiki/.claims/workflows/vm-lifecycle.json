@@ -1,0 +1,152 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:b04762022a760e14cde0803b3b3306bdaba547bc5eea801b27218759301db3f7",
+  "claims": [
+    {
+      "id": "claim_52ba33bc60b74d13bd3a093aa88feb44",
+      "statement": "The create workflow validates the final VM name, guest and configuration values, backend guest capability, mount syntax and mount security policy before cloning, so these fail-before-state-creation checks prevent invalid or unsupported requests from leaving a newly cloned VM.",
+      "evidence": [
+        {
+          "resource": "repo://src/api.rs#L150-L173",
+          "version": "repo-lines-v1:sha256:e01a14cfa10588b55ef5a6dd6fc3a77de419858279ac8c515ecf8c3a330dda54:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRiMzNlYjVlMjc2Njc1NGY2NDEwZjcxMmE3Y2E1MmNkNTFhZmEwZWRhZGU0ZDdiZDg0YWU2OTZlNzFhZmE5ZGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY4OWVlMDBjZTc0ODdkOTNkZDRmMzljN2RiODJlMzQzMDJlY2IwNDgyZGYwNWEzOGM5YmRmNjJhOTA5OWE4MjkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY5ZDZhYWQwYzYzMWM5NWQxMTcwYTJlZWNlYmJlMmQyNzFhZDE3NGQ1NmRlNjJlYmMwMjJkYmZiZjVmOGE4YzUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNlOTdjNDQ2ZWQxM2FiMTJiOGFhMTEwN2Q0YTc1YzY3ZGQ2ZmRjN2Q2YzQyZTAwMjNlY2FhM2VhYzk1MGU2ZDcifQ"
+        },
+        {
+          "resource": "repo://src/commands/create.rs#L31-L99",
+          "version": "repo-lines-v1:sha256:bd98d92527688a3b818ed91c513a49eaf33eb54143b4d3ad7bd910818959e743:eyJzZWxlY3RlZExpbmVDb3VudCI6NjksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM1OGE4ODBlMWIyNWU3NWU2NmI2ZDc4MjM2ZDcyY2JmNTkyMzBiNTZiNTQxY2E1NWVhNGQ0ZTczNjY1ODNjYjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlhYzRmMTZlNDhlY2NhZGYxMzgxZDY4YmFjMDQyYTg4MDcyY2QwYmI5Njc2MjNiYjU2ZTdkNmRmZmQ1Njk2YTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijg2NThkZjE4ZjhmYTlmNjQ5OTg2ZDJkOGJlNWUzOTcwNWYyMWYyOTMzNGY2YWNlYjIwZmZiNzBmZmZmNTQ5ZjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU4OGM5OTdiNzdjNjY5MzEzMWJmMmFjM2JkZWIzZmE3NGY1M2VmOTEwZGM2ODRmOWI0NWRhZmJiMDM5OTRkMTIifQ"
+        },
+        {
+          "resource": "repo://src/ctx.rs#L18-L35",
+          "version": "repo-lines-v1:sha256:073564a949bae22faa16e94323e5e7a040fc38473be2baeeadd3b76a646a1114:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQyZWZlZTJhMjE2ZmI2OWM4N2EwZWQ1ZmZhNDA4MTNlOWRjY2UwODUyMzhjOTk3MjhlZGI0OGNkNzI3ZjBlOGIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYwZjIzZGM5NWQwNmU0MTkwOTM0YzNhNjg4ZmFkOTYyNTY4MjhkN2QxM2UzOTdmMzdkZDI4OTJmMjU5ZmQ3MDAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY2OGFmZmRiMTc5NThhMjFjMGVkY2FlMzVkMzNmYzNhNmRiMTQxMmY1ZTg4NTVmY2Q5YzFhMmExNzE1NDcxNzAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgzZjkzMDE0MTk1MTAzOWI5OTA4MWE1ZDJlYjRjZDAwMjcyYzI4ODAyZmQ1MjdhOTZhNmRjOGI0M2VhNzhhMWQifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_e39b5948563a4ce0935e8bbff4b08aa0",
+      "statement": "When an image reference contains a colon and is not already present, create pulls it before cloning; the resulting clone does not own or remove its base image or source VM.",
+      "evidence": [
+        {
+          "resource": "repo://src/commands/create.rs#L101-L116",
+          "version": "repo-lines-v1:sha256:021f8a232ed256c09273e5d5657ed78a7c726e02e4ce9b230a170bbd266c8f4b:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc0ZWRlYzUwM2Q0NGYxM2RmNjA2Y2Y4YTY0N2JmZjA2Y2U4Y2MxZjQxNTFlMTdmN2Y1Mjc5ZDljZTEwY2I5MzUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI3MjRjODhhZDM3MDMzYTE3NGZlNjA1YjhlN2E5YzEwNDY0YmZkYjgxZTNlM2YwMGRjNTFjOGY0NWYwMWFlZTAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE1ZWI3YTNhOTczMjQxZTlhNDMxNDc5MmE1MDlmOGMyZDUyODVlYzEzMjVmZDYxNjEzOWQwMzViYTA3MTJjYTMifQ"
+        },
+        {
+          "resource": "repo://src/commands/create.rs#L146-L167",
+          "version": "repo-lines-v1:sha256:fc75a85677865f9c954a4d0f83e60215219b4e66367c8c5a351d6e9c2579f380:eyJzZWxlY3RlZExpbmVDb3VudCI6MjIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjAxZWM1ODNiNzkwMzViYTZkNTY1YWRlMTRhMzVkMWEzZmRmZmEyZWM3ODQ1ZmQyOWRmMzliOWJlNDU1OGFjZjUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBiMzZkODdhNzZhNDExYjBkNzA5ZGVmMDcxNDIzNWI5YTEwNTJjZDE1NzE5NWIzY2M0ODNkZGE4NDQ3N2MzYWUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_79f8ab0111ee42dcb9d670a49a73f7ab",
+      "statement": "After cloning, create attempts disk sizing, writes configuration and mounts state, and adds mounts, but it does not compensate for later metadata or mount failures by deleting the already-created backend VM; disk-sizing failure is downgraded to a warning.",
+      "evidence": [
+        {
+          "resource": "repo://src/commands/create.rs#L118-L146",
+          "version": "repo-lines-v1:sha256:da6023f19c11b317bbf437f1b8cc58ffcd97cc2c683f7a265f803a490f827181:eyJzZWxlY3RlZExpbmVDb3VudCI6MjksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc5MDlkMGRiYTkyNjM5MTczY2UwOTI5NThmYTU2MWZjMzNiMTQ2ZDQ1YjBiOTQ3NzNhYWRlNDAxY2M4ZDg1NTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjVhYTkxNGYwZDk3NzQwZTRhODk4ZGU1NjI5YzM0YTJmOTk1YTVkNjBjYmY5ZWFmOWIyYjk3ODE1N2MwODQ0MTQifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_ef23da348ade423eae35c7bc589e2240",
+      "statement": "Start rechecks mount security, synchronizes sanitized mounts before launch, applies persistent CPU and memory settings, builds backend run arguments with capability checks, and launches the VM detached with a log and PID record.",
+      "evidence": [
+        {
+          "resource": "repo://src/api.rs#L103-L142",
+          "version": "repo-lines-v1:sha256:c919de73a62cb50f41a8f9c1f8a270781f2fd2ef4183ce293af1b87470ea6ab0:eyJzZWxlY3RlZExpbmVDb3VudCI6NDAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlhZDYxMWU3ZDFkNzM2MWFlNTBhYmY0MTMzNjZiYjcyMmViZTI0NzFmYTNlNmU4YjVjYmVjNTA2YmY4ZDEzZGYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjljYjkyZGFjYzY3NjJmMGQ1NWQ4ZmU0NWViZjcyM2Y4MGJmZDlkMTIzZjhiOTM1NzYwYmE3ZGYyNzVhNjQ2ZmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjliOGVkMmEzYmZjNjcwZWY4NTI0MTgwNTlhZGEzNGJmZDRiNDNjYjYwZmQ0MGE4MjdlNzliMTRjN2ZkY2RkOWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM1ZDU5Yjg4ODhjZjMyZWQ2NDNiNzk2ZTljMzM2YjVkZWUwN2EwZTAwMTEzOWE5YThhNjJlZDJlZjQwYjI3NDMifQ"
+        },
+        {
+          "resource": "repo://src/commands/start.rs#L24-L75",
+          "version": "repo-lines-v1:sha256:4ff27a1656d2bb7492c53f67d865d824ac757c1564a094d69705dd3404075550:eyJzZWxlY3RlZExpbmVDb3VudCI6NTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIwNTM5MmJiMjg0MjgxMjAzMTY0ZmJlZGZlY2VjOWUzZmViNGY2MjRjNzcwMDE0MDJmODAzZjZkZDNhMDNlNTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUyODExNWU5ZTM3Yjg1MDRlMmZhOTJiMTM4YTRlNzkxOGYxYzhiYTgxNjM0NWIwMjM3MzFhZjNkZDgxZGFmMDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI0NmM5ZTU2ZTg1NjI0YWU3YjgyYmU5MzJhN2UxYmZiZTQ1MWVlNWUyZGRmYjMzNWJiMTM5ZmJmNTQ2ZmMxNTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY2Mzk1NDg4ZDMwMzVjZDk4MWJiOTkyYTFkOWVkODEzNzM5YWIzOTJmNDZiMjI5ZWM4NjEzYmVjZDA4ODJmYTMifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_e560a208b1994ac983d5b576bf096279",
+      "statement": "Start polls for an IP every two seconds up to the configured wait period; when no IP appears it returns status 1 and leaves the detached VM for operational recovery rather than automatically stopping or deleting it.",
+      "evidence": [
+        {
+          "resource": "repo://src/commands/start.rs#L77-L101",
+          "version": "repo-lines-v1:sha256:90eab6c374f5cf50cee5cf1adb81d83ff1e44efd9709c0e176a7225e424d2fd1:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI4NGUyOTIwZGY3MGM3NmU1YjRmMzEyMjJjYzhkMzk1NzMyNzYzNWNhZjJlMmZkZmI1MzhhYTcxZDNhMzhlMzYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFmYmJkMGZjNDJmMzU4ZGZiNzY2MTVhMDE0OTQwY2E4OTNkYjRlNjJjOWFmZTdiODg3MTJjOWUyNjFmMzA3MzIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFjYzllODg4NmY1NDFjMjUwNTc4MzRkNzIyYjE4M2RiMTM3ZDdkODczNDkwZTJhNTlmMTZlYzA5MjRkYWUzYWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhlOTE2N2U1YzEyYjNmMjJjYzU5MDI2NWNhZmJmMWE2ZTZhNTdlYjIyOTViZGRhMDNjZjc3ZmRjYTE3NTgwYzIifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_32c2c593d944406b97fbf3e4f5a6925b",
+      "statement": "Once an IP is available, start optionally updates managed SSH configuration on a warning-only basis and probes key access with batch SSH; failure of that probe leaves the VM running and advises key installation.",
+      "evidence": [
+        {
+          "resource": "repo://src/commands/start.rs#L102-L153",
+          "version": "repo-lines-v1:sha256:368c6b83565e336203c0b52457c64727c6a1fb81a56be058af7f4dcc2a534ace:eyJzZWxlY3RlZExpbmVDb3VudCI6NTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA1NjRhMjcyMGI5OTEwNTA0MWVlYzg3OTczNzIxZDdmMzU4M2FkZjNlMGU2NjdjODJkMTczYzhkZmEwNmNmYmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI5OGQ2NzY4MzZlODg2ZjI3NjFjNWNkZDc4ZDYxY2FjYzQ0YzljYzM5NDc0MDY1YzVhNzIxNjhkMzJkNjIyYzMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI2MjZjYmZkZDM3MzAxNzY3OTZmNGU2NmM3YTcwMjI3MGM0Y2IzNzI5ZDk5NDhmNDk0NDZjZjI1NTMwNmMxMmQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjoxLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_feab27511c0844bfbb6ed55dbc282f55",
+      "statement": "SSH and SCP operations use the configured identity with restrictive identity selection and ephemeral host-key handling; interactive SSH and exec require a running VM with an IP, while exec uses BatchMode and propagates the remote exit code.",
+      "evidence": [
+        {
+          "resource": "repo://src/commands/cp.rs#L21-L49",
+          "version": "repo-lines-v1:sha256:a2b82cad35958e76644c3e5cc4432b23384608aa972a93b5e3aeca54f3b51ebc:eyJzZWxlY3RlZExpbmVDb3VudCI6MjksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE0ZDdjMzBjOTdiYjUwZWI3NTZmM2Q1ZWIwZGNlNGUwZGNkNGRiMGM0Y2M5NDc4MDUzMDg4MDFkNzRhNzljMTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImMxNDkzMzI3OGU3NmNhODYyNDg4YjZiZmNlY2QzMDNhNDA2OTE0ZThiZjQ2Y2FkMjM2ZDg3NTUyMTJmYjBmYjUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://src/commands/remote.rs#L17-L61",
+          "version": "repo-lines-v1:sha256:c7dcf6b7c3588f9117b32880012eb68f7a5e1837dd2bfcc8d50c011d50d60be5:eyJzZWxlY3RlZExpbmVDb3VudCI6NDUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ1ZTAxZGMyYTZjYmRjZDE2NWU4ZDFmMjg2ODBkOGJhYzlkOTFmZWYzODIxODkxYjJmN2UxYzY5ODRkN2NkNWQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBiNzY1ZDBjZTBjMTM0NDA1NGRkYmRmY2VlNDEzOTMzNDlmNGVkZmJmNTUwOTBiYWEyZTJiYTY2NzVmZjZhNTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRiNTdjNWI3ODQwNzQ0MDZmM2M4MzEzYjBhYzhiNTgyZDM2NzVlY2E1YzY1N2YwNDQyNWI3MGMxNjAyMzkzMjAifQ"
+        },
+        {
+          "resource": "repo://src/ssh.rs#L15-L31",
+          "version": "repo-lines-v1:sha256:2f2af53bf0ce730de40678ac641186cc573ec9a3a345e42f34948ce54ba110d3:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA3M2RhNmY0OTdiMzQ0NzQxZDdmYTM2YTA2ZjcwN2ZmZGY1YjZiOWMyMTJjOTExNTA0NTllYWQ1MTAzMGNmMDQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYyYWNiYzYwOWY4OGEzNmM1ZjFkMDU5MjI4OGIxNWRkOWRkZDE4NjVjNTgyZGM1NDE5NGQ1OWY4MWVjNTJlMDEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImEzZWUwZGMwYTMxNTMwNGJiZjY1MzE0NjkyNDkzYmM3M2UzZjhiMmZiZDA5N2VlODFhYWE1ODE1YjViMTBmOTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI5YjJjMjg3NTY4NDQ5MjkxMmI5MGM4ZDI2N2Y4ODEyZWQ1N2Y5MGVmNTdjOWM3NmExZjhhMmE0OWRjZDc0YWEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_a71287beb5234c85b4173cde5d583cff",
+      "statement": "Key installation requires a running VM and a local public key, waits for TCP port 22 before invoking expect, supplies the password through VMCRATE_EXPECT_PASS rather than the Tcl script, and fails on missing key, SSH readiness timeout, expect failure, or nonzero SSH result.",
+      "evidence": [
+        {
+          "resource": "repo://src/commands/remote.rs#L64-L90",
+          "version": "repo-lines-v1:sha256:204c106ef62d11bee56834d093400a0b3c14270e5d1f0e7d83a59487d3a334d7:eyJzZWxlY3RlZExpbmVDb3VudCI6MjcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFlN2I0YjE2MzMyNThiZmQwYzU4OTFhOWY5NzI4YTljMmRmNWEwNjAyMDkzODFhZTQ0NTg0ODc0MDlkODRjOGEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNhZDRiN2U5MDAxZTBhMmFmNGE0NTdmZjIxNDY2N2IxM2QyYWFmMjkzOTBiZmFiYWU3OTQzNWJhMGM5MmNkNzMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdjZDg4NzUzZWU1NTcyYTUwNGU3NmZlNGJiZmYwZWYyZWViYjA1MTQ5ZWVkYzAyMzdiMWM5NzY1ZTNjNjQ2OTQifQ"
+        },
+        {
+          "resource": "repo://src/ssh.rs#L36-L108",
+          "version": "repo-lines-v1:sha256:b7cccc097cb7d7fe4f0c2e15c64695d0c8037e1d3313e9e18941c2b406811309:eyJzZWxlY3RlZExpbmVDb3VudCI6NzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImMzZTJhN2ZhNTQzMzYxMWFjYzJmOTRhODQ3OWFlMDIxMGZiNmQ1MGZhYWQ1M2NmMWE5M2RkMTQwMThhY2I4MjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImU1ZThiN2ExODU3YWFmZjBiMzBmNmFlMWI3ZGEwMDQzMTNkMmU1Mjk2YmI3MDA4ZTkyMWY4NTk1ZjE1OTk2NWQifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_27ddd2f38b06454aa9966229766b1c84",
+      "statement": "Stop and restart have distinct best-effort and mode semantics: stop ignores backend stop errors and removes the PID record, while restart detects GUI/headless mode, treats an explicit request for the current mode as a no-op, and otherwise performs stop/start.",
+      "evidence": [
+        {
+          "resource": "repo://src/commands/lifecycle.rs#L37-L52",
+          "version": "repo-lines-v1:sha256:4fabd0940669698b917949c32d8d8bb10cc8ae31a41335e87c67f36f3e6d48d8:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI0YmM5ZDJkYWZmNzE4NDdmZDQxY2ZlNWNlMTAwNThlYzM0ZTUxZDA0OWM3MjNhZTA1ZTMxNjQzNDM3OTU4YzEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM4YjIyOGQwZDk1OTY0MTFhM2EzYmM4OGRmNGY4OWZlMGZiNGQ4ZDNhYTFlZDg1MzQ5Y2FlMDIwZjkwNWQ2OWQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImMxNjNmZDEzMmE1ZTQyNzY1YzVhODhlNjM2MDNhNzllMzdjZWIzY2E3MWZhODIxM2ZkOThmZWNiNmJhN2I5OWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY5OTMxYjkxODY1NmUzMGU0NDMwZGM0Y2NkNDQ2OWY2NzhlNWY2ZDk5NmQ5ZTQ1OTVlOTQzNDhjN2ZlNTNiYzYifQ"
+        },
+        {
+          "resource": "repo://src/commands/restart.rs#L20-L55",
+          "version": "repo-lines-v1:sha256:f2128bd0d31783b628fd9d5c22ce710d047db97b9c9d8f03d265dbfe5d3d70be:eyJzZWxlY3RlZExpbmVDb3VudCI6MzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYzYTdiY2Q1ODdhNTU0Y2NmZjMwZjAzZDYwZjlkNWE5NjZiNzNiOWVhYTk0NDI0YzQ4ZTQ1NWRjMTNlMDA3OGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUzMmY4NjEyM2IxODYyOWQ2ZGRkMTI0ZDI4MGEwNmY3NjM3NDk4Mjc2NjAzMDdiMjZmN2RkZjBmZjczZDk0NjAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_d46f59fdec4d40aa9ca002d4e4947231",
+      "statement": "Removal requires confirmation unless forced, best-effort stops and deletes the backend VM, verifies that the VM is gone, and attempts local metadata, PID, sanitized-sync, and managed SSH configuration cleanup; if the backend VM remains it returns an error after metadata cleanup.",
+      "evidence": [
+        {
+          "resource": "repo://src/commands/lifecycle.rs#L61-L114",
+          "version": "repo-lines-v1:sha256:703e5d57cef4959ab5e2235458175a4f2e4b2aaf81aceceb8029964495f4601f:eyJzZWxlY3RlZExpbmVDb3VudCI6NTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ1ZTAxZGMyYTZjYmRjZDE2NWU4ZDFmMjg2ODBkOGJhYzlkOTFmZWYzODIxODkxYjJmN2UxYzY5ODRkN2NkNWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFjM2M1YTcyNjcxZGIyMzdkMWI1MmJiMmQzMWQxODFmZDQ3NjQyMjViMzY2ODVkM2MxNzU3YTkwMjY3ZjRjZGQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk3ZGFhZjlhNDQ1MTM5ZjRmNzQ4Mzg3OTllZDUxODA5MTgzOTlkZGYxYjlkNTZjY2RiMTA2ZjgxZWJlMDhhOTYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjoxLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_5557b0d98e8c45a4b96e62784b50f820",
+      "statement": "The API layer is the backend-agnostic integration boundary for capability checks, pull, clone, resource changes, run, IP lookup, stop, and delete, while stop and delete are explicitly quiet best-effort operations.",
+      "evidence": [
+        {
+          "resource": "repo://src/api.rs#L20-L117",
+          "version": "repo-lines-v1:sha256:351a2d581c67f33ec1da392ad35c62b2a661fcfa6caa37b98ded4ecb54aecd38:eyJzZWxlY3RlZExpbmVDb3VudCI6OTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM4YTI2NjRmMjU3ZjE4NWY2YzkwYzE2MzExNWE0OGM5YmVjYzA0MDU1MDg5Mzc1ZjliMzVjZTRhOTEzMzBjMDYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcwOTU4MDVmYzgwNTZkMWIxOWVjMTUwMzMyOTk0MGFmYzgwN2JiYTRmNWMxY2E4MTZkN2Q2YTFjMDU4YTY1ODEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRmNmM3ZGRlMzdhZGM4NDhjNmUyMGFlYWVlYjlhYWViMTY0ZWNjN2Q1ZWRiZmUzMmRjNTI0ZjY4YTc4Yzc2MzEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc5OTZjNTNiZTAzNjNiNmU0ZDhmMjFiMDI0YzhmZTRkZGUzNzIzM2YwNTNkNDI4MDY5ZGU2NTUyOGNkMDEwMzQifQ"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-09T21:54:14.418Z"
+  }
+}

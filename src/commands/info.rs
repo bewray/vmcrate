@@ -8,16 +8,17 @@ use anyhow::Result;
 pub fn run(ctx: &Ctx, raw_name: &str) -> Result<i32> {
     let name = ctx.normalize_name(raw_name)?;
     ctx.state.require_vm(&name)?;
+    let cfg = ctx.config_for_vm(&name)?;
 
-    let os = ctx.state.conf_value(&name, "OS", "macos")?;
+    let os = ctx.state.conf_value(&name, "OS", &cfg.default_os)?;
     let image = ctx.state.conf_value(&name, "BASE_IMAGE", "")?;
     let cpu = ctx.state.conf_value(&name, "CPU", "-")?;
     let mem = ctx.state.conf_value(&name, "MEMORY_MB", "-")?;
     let disk = ctx.state.conf_value(&name, "DISK_GB", "-")?;
     let ssh_user = ctx.state.conf_value(&name, "SSH_USER", "-")?;
-    let state = crate::api::vm_state(&ctx.cfg, &name).unwrap_or_default();
+    let state = crate::api::vm_state(&cfg, &name).unwrap_or_default();
     let ip = if state == "running" {
-        crate::api::vm_ip(&ctx.cfg, &name).unwrap_or_default()
+        crate::api::vm_ip(&cfg, &name).unwrap_or_default()
     } else {
         String::new()
     };
@@ -30,6 +31,22 @@ pub fn run(ctx: &Ctx, raw_name: &str) -> Result<i32> {
     println!("cpu/mem: {cpu} / {mem}MB");
     println!("disk:    {disk}GB");
     println!("ssh:     {ssh_user}@{name} (key: sandbox identity)");
+    println!(
+        "docker:  {}",
+        if crate::commands::docker::enabled(ctx, &name) {
+            if state == "running" {
+                if crate::commands::docker::forward_active(&ctx.state, &name) {
+                    "host access enabled (SSH socket forward active)"
+                } else {
+                    "host access enabled (SSH socket forward inactive)"
+                }
+            } else {
+                "host access enabled (starts with VM)"
+            }
+        } else {
+            "disabled"
+        }
+    );
 
     let mounts = ctx.state.read_mounts(&name);
     if mounts.is_empty() {
@@ -46,21 +63,27 @@ pub fn run(ctx: &Ctx, raw_name: &str) -> Result<i32> {
         }
     }
 
-    let secrets = crate::secrets::list(&ctx.state, &name);
-    println!("secrets: {}", secrets.len());
-    if !secrets.is_empty() {
-        let names: Vec<String> = secrets.iter().map(|(k, _)| k.clone()).collect();
-        println!("  - {}", names.join(", "));
-    }
-    let authorizations = crate::oauth::providers_for(&ctx.state, &name);
-    println!(
-        "oauth:   {}",
-        if authorizations.is_empty() {
-            "none".to_string()
-        } else {
-            authorizations.join(", ")
+    match crate::secrets::list_checked(&ctx.state, &name) {
+        Ok(secrets) => {
+            println!("secrets: {}", secrets.len());
+            if !secrets.is_empty() {
+                let names: Vec<String> = secrets.iter().map(|(k, _)| k.clone()).collect();
+                println!("  - {}", names.join(", "));
+            }
         }
-    );
+        Err(e) => println!("secrets: unavailable: {e:#}"),
+    }
+    match crate::oauth::providers_for_checked(&ctx.state, &name) {
+        Ok(authorizations) => println!(
+            "oauth:   {}",
+            if authorizations.is_empty() {
+                "none".to_string()
+            } else {
+                authorizations.join(", ")
+            }
+        ),
+        Err(e) => println!("oauth:   unavailable: {e:#}"),
+    }
     let provisioned = std::fs::read_dir(ctx.state.provisioned_dir(&name))
         .map(|entries| entries.filter_map(|e| e.ok()).count())
         .unwrap_or(0);

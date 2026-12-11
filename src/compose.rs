@@ -23,6 +23,8 @@ use yaml_rust2::{Yaml, YamlLoader};
 #[derive(Debug, Clone, Default)]
 pub struct VmSpec {
     pub name: String,
+    /// Hypervisor selected for this service; absent uses the process default.
+    pub backend: Option<crate::backends::BackendKind>,
     pub os: Option<String>,
     pub image: Option<String>,
     pub cpu: Option<String>,
@@ -96,6 +98,18 @@ impl Compose {
             .ok_or_else(|| anyhow!("vm #{i} has no name"))?;
             let field_label = |f: &str| format!("{name}: {f}");
             let os = opt_field(&field_label("os"), item["os"].as_str(), env, warnings)?;
+            let backend_raw = opt_field(
+                &field_label("backend"),
+                item["backend"].as_str(),
+                env,
+                warnings,
+            )?;
+            let backend = match backend_raw.as_deref() {
+                Some(raw) => Some(crate::backends::BackendKind::parse(raw).ok_or_else(|| {
+                    anyhow!("VM '{name}': unknown backend '{raw}' (expected tart or vetu/microvm)")
+                })?),
+                None => None,
+            };
             let image = opt_field(&field_label("image"), item["image"].as_str(), env, warnings)?;
             let cpu = opt_field(
                 &field_label("cpu"),
@@ -154,6 +168,7 @@ impl Compose {
             let build = opt_field(&field_label("build"), item["build"].as_str(), env, warnings)?;
             vms.push(VmSpec {
                 name,
+                backend,
                 os,
                 image,
                 cpu,
@@ -212,6 +227,10 @@ impl Compose {
         let guest = crate::platform::GuestOs::parse(&raw)
             .ok_or_else(|| anyhow!("VM '{}': unknown guest OS '{raw}'", spec.name))?;
         Ok(guest.as_conf().to_string())
+    }
+
+    pub fn effective_backend(&self, cfg: &Config, spec: &VmSpec) -> crate::backends::BackendKind {
+        spec.backend.unwrap_or(cfg.backend)
     }
 
     /// The effective image: the spec value or the per-OS default (the same
@@ -365,6 +384,18 @@ vm:
         assert_eq!(c.vms[0].links, vec!["lin"]);
         assert_eq!(c.vms[1].depends_on, vec!["mac"]);
         assert_eq!(c.vms[1].profiles, vec!["full"]);
+    }
+
+    #[test]
+    fn backend_parses_canonical_name_and_rejects_unknown_names() {
+        let dir = write_compose("backend", "vm:\n  - name: a\n    backend: vetu\n");
+        assert_eq!(
+            load_compose(&dir).vms[0].backend,
+            Some(crate::backends::BackendKind::Vetu)
+        );
+        let dir = write_compose("backendbad", "vm:\n  - name: a\n    backend: unknown\n");
+        let error = try_load(&dir).unwrap_err().to_string();
+        assert!(error.contains("unknown backend 'unknown'"), "{error}");
     }
 
     #[test]

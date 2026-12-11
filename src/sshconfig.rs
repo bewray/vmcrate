@@ -56,15 +56,22 @@ pub fn rebuild_in(home: &Path, state: &State) -> Result<bool> {
             continue;
         }
         let user = kv.get("SSH_USER").map(String::as_str).unwrap_or("admin");
-        entries.push(entry_text(&name, ip, user, &state.ssh_key()));
+        entries.push(entry_text(
+            &name,
+            ip,
+            user,
+            &state.ssh_key(),
+            &state.ssh_known_hosts(),
+        ));
     }
     write_block(&config_path_in(home), &entries)
 }
 
-fn entry_text(name: &str, ip: &str, user: &str, key: &Path) -> String {
+fn entry_text(name: &str, ip: &str, user: &str, key: &Path, known_hosts: &Path) -> String {
     format!(
-        "Host {name}\n    HostName {ip}\n    User {user}\n    IdentityFile {}\n    StrictHostKeyChecking no\n    UserKnownHostsFile /dev/null",
-        key.display()
+        "Host {name}\n    HostName {ip}\n    User {user}\n    IdentityFile {}\n    HostKeyAlias {name}\n    StrictHostKeyChecking accept-new\n    UserKnownHostsFile {}",
+        key.display(),
+        known_hosts.display(),
     )
 }
 
@@ -183,6 +190,16 @@ mod tests {
             "{s}"
         );
         assert!(s.contains("Host sandbox-b"), "{s}");
+        assert!(s.contains("HostKeyAlias sandbox-a"), "{s}");
+        assert!(s.contains("StrictHostKeyChecking accept-new"), "{s}");
+        assert!(
+            s.contains(&format!(
+                "UserKnownHostsFile {}",
+                state.ssh_known_hosts().display()
+            )),
+            "{s}"
+        );
+        assert!(!s.contains("StrictHostKeyChecking no"), "{s}");
         assert!(!s.contains("sandbox-off"), "{s}");
         assert_eq!(s.matches(BEGIN_PREFIX).count(), 1, "{s}");
         assert_eq!(s.matches(END_PREFIX).count(), 1, "{s}");

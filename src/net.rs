@@ -1,10 +1,10 @@
 //! Guest-to-guest networking for compose links: managed `/etc/hosts` blocks so
 //! linked VMs can reach each other by name, plus an optional ssh-key pairing.
 //!
-//! Why: Virtualization.framework has no usable nested virtualization, so the
-//! working pattern is sibling VMs (macOS + Linux) on one host that talk over
-//! the shared NAT network. Tart already gives every guest an IP and mutual
-//! reachability; what is missing — stable names and wiring — lives here.
+//! On Tart, sibling VMs share a reachable NAT network; vmcrate supplies stable
+//! names and optional SSH trust. This does not use nested virtualization,
+//! whose availability depends on the host and hypervisor. Vetu's default
+//! networking is host-local, so vmcrate does not claim peer networking there.
 //!
 //! The hosts block follows the same managed-markers approach as `sshconfig.rs`
 //! (`# BEGIN/END vmcrate-managed`), is updated in place (`cat > /etc/hosts`)
@@ -122,7 +122,7 @@ fn ssh_read(cfg: &Config, state: &State, vm: &str, remote: &str) -> Result<Strin
     }
     let user = state.conf_value(vm, "SSH_USER", "")?;
     let out = Command::new("ssh")
-        .args(crate::ssh::ssh_opts(state))
+        .args(crate::ssh::ssh_opts(state, vm))
         .args(["-o", "BatchMode=yes"])
         .arg(format!("{user}@{ip}"))
         .arg(remote)
@@ -166,7 +166,7 @@ fn write_hosts(cfg: &Config, state: &State, vm: &str, content: &str) -> Result<(
     fs::write(&local, content)?;
     let dest = format!("{user}@{ip}:{tmp}");
     let status = Command::new("scp")
-        .args(crate::ssh::ssh_opts(state))
+        .args(crate::ssh::ssh_opts(state, vm))
         .args(["-o", "BatchMode=yes"])
         .arg(&local)
         .arg(&dest)
@@ -206,6 +206,16 @@ pub fn sync_all(
     state: &State,
     map: &BTreeMap<String, Vec<Peer>>,
 ) -> Result<(usize, usize)> {
+    if map.values().any(|peers| !peers.is_empty()) {
+        for (vm, peers) in map {
+            if !peers.is_empty() {
+                crate::api::require_vm_peer_network(cfg, vm)?;
+                for peer in peers {
+                    crate::api::require_vm_peer_network(cfg, &peer.full)?;
+                }
+            }
+        }
+    }
     let mut synced = 0;
     let mut skipped = 0;
     for (vm, peers) in map {
@@ -288,7 +298,7 @@ fn ssh_batch_or_expect(cfg: &Config, state: &State, vm: &str, remote: &str) -> R
     }
     let user = state.conf_value(vm, "SSH_USER", "")?;
     let batch = Command::new("ssh")
-        .args(crate::ssh::ssh_opts(state))
+        .args(crate::ssh::ssh_opts(state, vm))
         .args(["-o", "BatchMode=yes"])
         .arg(format!("{user}@{ip}"))
         .arg(remote)
@@ -306,6 +316,8 @@ fn ssh_batch_or_expect(cfg: &Config, state: &State, vm: &str, remote: &str) -> R
 /// authorized on `b`, and the private half stays on the host unless
 /// `push_key` explicitly copies it into `a` (an informed, warned-about risk).
 pub fn pair(cfg: &Config, state: &State, a: &str, b: &str, push_key: bool) -> Result<()> {
+    crate::api::require_vm_peer_network(cfg, a)?;
+    crate::api::require_vm_peer_network(cfg, b)?;
     if a == b {
         bail!("pairing a VM with itself makes no sense");
     }
@@ -440,6 +452,7 @@ mod tests {
         let cfg = crate::config::Config {
             tart_bin: "tart".into(),
             vetu_bin: "vetu".into(),
+            openvmm_bin: "openvmm".into(),
             backend: crate::backends::BackendKind::default(),
             locale: crate::i18n::Locale::default(),
             vm_name_prefix: "sandbox-".into(),
@@ -544,6 +557,7 @@ mod guard_tests {
         let cfg = crate::config::Config {
             tart_bin: "tart".into(),
             vetu_bin: "vetu".into(),
+            openvmm_bin: "openvmm".into(),
             backend: crate::backends::BackendKind::default(),
             locale: crate::i18n::Locale::default(),
             vm_name_prefix: "sandbox-".into(),

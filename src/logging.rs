@@ -27,6 +27,21 @@ const LOG_RETENTION_DAYS: i64 = 14;
 /// Where audit lines go; unset until `init` succeeds, `audit` then no-ops.
 static AUDIT_PATH: OnceLock<PathBuf> = OnceLock::new();
 
+/// Structured guest/egress event stream; unset until `init`/`init_paths`.
+static EVENTS_PATH: OnceLock<PathBuf> = OnceLock::new();
+
+/// Install the event/audit paths without installing a tracing subscriber.
+/// The hidden runtime worker deliberately skips CLI logging initialization,
+/// but its guest and egress events must still reach the shared log.
+pub fn init_paths(state_dir: &Path) {
+    let log_dir = state_dir.join("logs");
+    if fs::create_dir_all(&log_dir).is_err() {
+        return;
+    }
+    let _ = AUDIT_PATH.set(log_dir.join("audit.log"));
+    let _ = EVENTS_PATH.set(log_dir.join("events.jsonl"));
+}
+
 /// The default event format, but every formatted line passes through the
 /// secret redaction filter before reaching the writer.
 #[derive(Default)]
@@ -63,7 +78,7 @@ pub fn init(verbose: u8, quiet: bool, state_dir: &Path) -> Result<()> {
     prune_logs(&log_dir, LOG_RETENTION_DAYS)?;
 
     // The audit trail matters more than the debug stream: enable it first.
-    let _ = AUDIT_PATH.set(log_dir.join("audit.log"));
+    init_paths(state_dir);
 
     let stderr_filter = match std::env::var("RUST_LOG") {
         Ok(v) if !v.trim().is_empty() => tracing_subscriber::EnvFilter::new(v),
@@ -126,6 +141,46 @@ pub fn append_audit_line(path: &Path, event: &str, subject: &str, detail: &str) 
         .mode(0o600)
         .open(path)?;
     f.write_all(line.as_bytes())?;
+    Ok(())
+}
+
+/// Append one structured JSONL event (guest activity, egress decisions).
+pub fn event(kind: &str, subject: &str, fields: &[(&str, &str)]) {
+    let Some(path) = EVENTS_PATH.get() else {
+        return;
+    };
+    let _ = append_event_line(path, kind, subject, fields);
+}
+
+/// The pure worker behind `event` — testable against a temp file.
+pub fn append_event_line(
+    path: &Path,
+    kind: &str,
+    subject: &str,
+    fields: &[(&str, &str)],
+) -> Result<()> {
+    let mut object = serde_json::Map::new();
+    object.insert(
+        "ts".into(),
+        jiff::Zoned::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%z")
+            .to_string()
+            .into(),
+    );
+    object.insert("epoch".into(), jiff::Timestamp::now().as_second().into());
+    object.insert("kind".into(), kind.into());
+    object.insert("subject".into(), crate::secrets::redact(subject).into());
+    for (key, value) in fields {
+        object.insert((*key).into(), crate::secrets::redact(value).into());
+    }
+    let line = serde_json::to_string(&object)?;
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(line.as_bytes())?;
+    file.write_all(b"\n")?;
     Ok(())
 }
 
@@ -218,6 +273,28 @@ mod tests {
         assert_eq!(s.lines().count(), 1, "{s}");
         // the first field is the ISO-looking timestamp
         assert!(s.split(' ').next().unwrap().contains('T'), "{s}");
+    }
+
+    #[test]
+    fn event_line_is_json_and_redacted() {
+        crate::secrets::register("s3cr3t-value");
+        let dir = tmp_dir("event");
+        let path = dir.join("events.jsonl");
+        append_event_line(
+            &path,
+            "egress",
+            "example.com:443",
+            &[("decision", "denied"), ("reason", "token s3cr3t-value")],
+        )
+        .unwrap();
+        let line = fs::read_to_string(&path).unwrap();
+        let value: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(value["kind"], "egress");
+        assert_eq!(value["subject"], "example.com:443");
+        assert_eq!(value["decision"], "denied");
+        assert!(value["reason"].as_str().unwrap().contains("***"));
+        assert!(!line.contains("s3cr3t-value"));
+        assert!(value["epoch"].is_i64());
     }
 
     #[test]

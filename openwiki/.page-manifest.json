@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "pages": {
+    "/openwiki/architecture/system-boundaries.md": {
+      "gitHead": "ac098769bfc012da37f47ecacc2d7314972e15ab",
+      "sourceFingerprint": "sha256:27b6de601be4ca61a1872b419fc8468030d60dc67b4471f1c70792294c9e7e7f",
+      "pageVersion": "sha256:776d4bbb0023bbff2f7ced7811c2552351d4cab1cdba711dce11dd2fdd9b392c",
+      "completedBy": "openwiki/0.9.0",
+      "completedRunId": "5d7e7056-bb3d-4d3f-8534-42e9164b5262"
+    },
+    "/openwiki/architecture/vm-state-and-persistence.md": {
+      "gitHead": "ac098769bfc012da37f47ecacc2d7314972e15ab",
+      "sourceFingerprint": "sha256:27b6de601be4ca61a1872b419fc8468030d60dc67b4471f1c70792294c9e7e7f",
+      "pageVersion": "sha256:b31519977f01eeafdc45463f71701d0f4860e7b8eeadf6e196be1f05a6bbae3e",
+      "completedBy": "openwiki/0.9.0",
+      "completedRunId": "5d7e7056-bb3d-4d3f-8534-42e9164b5262"
+    },
+    "/openwiki/integrations/hypervisor-backends.md": {
+      "gitHead": "ac098769bfc012da37f47ecacc2d7314972e15ab",
+      "sourceFingerprint": "sha256:27b6de601be4ca61a1872b419fc8468030d60dc67b4471f1c70792294c9e7e7f",
+      "pageVersion": "sha256:217d3c7fdc10307a346c0b809becc039903d74b57443e9324d0e52dc5864a988",
+      "completedBy": "openwiki/0.9.0",
+      "completedRunId": "5d7e7056-bb3d-4d3f-8534-42e9164b5262"
+    },
+    "/openwiki/operations/configuration-and-diagnostics.md": {
+      "gitHead": "ac098769bfc012da37f47ecacc2d7314972e15ab",
+      "sourceFingerprint": "sha256:27b6de601be4ca61a1872b419fc8468030d60dc67b4471f1c70792294c9e7e7f",
+      "pageVersion": "sha256:7d6e73a3a897d17ef4effb142d56408d83e0b51e0a2127575417d3eed562a66d",
+      "completedBy": "openwiki/0.9.0",
+      "completedRunId": "5d7e7056-bb3d-4d3f-8534-42e9164b5262"
+    },
+    "/openwiki/quickstart.md": {
+      "gitHead": "ac098769bfc012da37f47ecacc2d7314972e15ab",
+      "sourceFingerprint": "sha256:27b6de601be4ca61a1872b419fc8468030d60dc67b4471f1c70792294c9e7e7f",
+      "pageVersion": "sha256:8a96628fa05e5ef7db53be0c90bc1ed49caf8e2f20f6182d1acc6df6b0a66547",
+      "completedBy": "openwiki/0.9.0",
+      "completedRunId": "5d7e7056-bb3d-4d3f-8534-42e9164b5262"
+    },
+    "/openwiki/security/mounts-and-secret-boundaries.md": {
+      "gitHead": "ac098769bfc012da37f47ecacc2d7314972e15ab",
+      "sourceFingerprint": "sha256:27b6de601be4ca61a1872b419fc8468030d60dc67b4471f1c70792294c9e7e7f",
+      "pageVersion": "sha256:85421333c16907500311abefb9d51089b1bd178459279db4ea8d4d6d02b0d559",
+      "completedBy": "openwiki/0.9.0",
+      "completedRunId": "5d7e7056-bb3d-4d3f-8534-42e9164b5262"
+    },
+    "/openwiki/security/secrets-and-oauth.md": {
+      "gitHead": "ac098769bfc012da37f47ecacc2d7314972e15ab",
+      "sourceFingerprint": "sha256:27b6de601be4ca61a1872b419fc8468030d60dc67b4471f1c70792294c9e7e7f",
+      "pageVersion": "sha256:bff300a8c68bddc28c7c5ce39019431e742556b4c721526a20f4730c41e4a575",
+      "completedBy": "openwiki/0.9.0",
+      "completedRunId": "5d7e7056-bb3d-4d3f-8534-42e9164b5262"
+    },
+    "/openwiki/testing/test-strategy.md": {
+      "gitHead": "ac098769bfc012da37f47ecacc2d7314972e15ab",
+      "sourceFingerprint": "sha256:27b6de601be4ca61a1872b419fc8468030d60dc67b4471f1c70792294c9e7e7f",
+      "pageVersion": "sha256:bb7db685583fd3ea1217bb50731dc93b0f0fad46cbb4131faee2846352004424",
+      "completedBy": "openwiki/0.9.0",
+      "completedRunId": "5d7e7056-bb3d-4d3f-8534-42e9164b5262"
+    },
+    "/openwiki/workflows/compose-build-provision-network.md": {
+      "gitHead": "ac098769bfc012da37f47ecacc2d7314972e15ab",
+      "sourceFingerprint": "sha256:27b6de601be4ca61a1872b419fc8468030d60dc67b4471f1c70792294c9e7e7f",
+      "pageVersion": "sha256:f13f648f3dcf38565aed6efb1c193e429c00ce98d065abcc83a202c59ecd9e48",
+      "completedBy": "openwiki/0.9.0",
+      "completedRunId": "5d7e7056-bb3d-4d3f-8534-42e9164b5262"
+    },
+    "/openwiki/workflows/vm-lifecycle.md": {
+      "gitHead": "ac098769bfc012da37f47ecacc2d7314972e15ab",
+      "sourceFingerprint": "sha256:27b6de601be4ca61a1872b419fc8468030d60dc67b4471f1c70792294c9e7e7f",
+      "pageVersion": "sha256:b04762022a760e14cde0803b3b3306bdaba547bc5eea801b27218759301db3f7",
+      "completedBy": "openwiki/0.9.0",
+      "completedRunId": "5d7e7056-bb3d-4d3f-8534-42e9164b5262"
+    }
+  }
+}

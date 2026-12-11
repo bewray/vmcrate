@@ -330,10 +330,9 @@ fn guest_password_stays_out_of_process_arguments() {
     env.kill_runners();
 }
 
-/// Commands for the guest go over ssh as plain argv — the host side never
-/// runs them through a shell and cannot be talked into host execution.
+/// Shell syntax is forwarded only through an explicit guest `sh -c` command.
 #[test]
-fn exec_reaches_the_guest_as_plain_argv() {
+fn exec_encodes_explicit_guest_shell_command() {
     let env = setup("sec-exec");
     env.run(&["create", env.vm.as_str()], &[]);
     env.run(&["start", env.vm.as_str()], &[]);
@@ -349,9 +348,12 @@ fn exec_reaches_the_guest_as_plain_argv() {
     );
     assert_success(&out, "exec passes through");
     let ssh = fs::read_to_string(env.tmp.join("fake").join("ssh.log")).unwrap();
-    assert!(ssh.contains("sh -c rm -rf / --no-preserve-root"), "{ssh}");
-    // the host binary itself never ran a shell: no tmp scripts, no sh -c on
-    // the host side (the shim log is the only trace of the command)
+    assert!(
+        ssh.contains("'sh' '-c' 'rm -rf / --no-preserve-root'"),
+        "{ssh}"
+    );
+    // This fake-SSH assertion checks the encoded string only. Exact argument
+    // boundaries are exercised by the focused POSIX parser test.
     env.kill_runners();
 }
 
@@ -483,10 +485,8 @@ fn mount_alias_rejects_traversal() {
     assert!(!env.state_dir().join("evil").exists());
 }
 
-/// The sandbox identity is the only key ever offered to a guest connection:
-/// `-i <state key>` plus `IdentitiesOnly=yes` means the agent's keys and the
-/// user's default identities never reach the wire (they would be an
-/// uncontrolled trust escalation into the sandbox).
+/// Guest connections use only the vmcrate identity and pin each host key in
+/// the vmcrate trust store under a stable per-VM alias.
 #[test]
 fn ssh_always_uses_the_sandbox_identity() {
     let env = setup("sec-sshopts");
@@ -507,6 +507,15 @@ fn ssh_always_uses_the_sandbox_identity() {
         .to_string();
     assert!(log.contains(&format!("-i {key}")), "{log}");
     assert!(log.contains("IdentitiesOnly=yes"), "{log}");
+    assert!(log.contains("StrictHostKeyChecking=accept-new"), "{log}");
+    assert!(
+        log.contains(&format!(
+            "UserKnownHostsFile={}",
+            env.state_dir().join("ssh_known_hosts").display()
+        )),
+        "{log}"
+    );
+    assert!(log.contains(&format!("HostKeyAlias={}", env.vm)), "{log}");
     // the host's own default identities must never be offered
     assert!(!log.contains("id_rsa"), "{log}");
     assert!(!log.contains("id_ecdsa"), "{log}");

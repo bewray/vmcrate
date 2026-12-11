@@ -24,7 +24,7 @@ This project adheres to the [Rust Community Code of Conduct](https://www.rust-la
 1. **Fork the repository** and create a branch from `main`
 2. **Follow the coding style** — match the existing Rust style (clippy clean, rustfmt)
 3. **Write tests** for new functionality — all new code requires tests
-4. **Run the full test suite** — `cargo test` must pass (133 lib + 79 cli + 1 e2e)
+4. **Run the full test suite** — `cargo test --locked`, `cargo fmt --all -- --check`, and `cargo clippy --all-targets --locked -- -D warnings` must pass. Do not hardcode test counts; they change as coverage grows.
 5. **Update documentation** if API changes — update README, USER_CASES.md, and i18n files
 6. **Submit a Pull Request** with a clear description:
    - What problem does this solve?
@@ -55,12 +55,20 @@ By submitting a pull request, you agree that your contributions will be licensed
 | Directory | Purpose |
 |-----------|---------|
 | `src/` | Source code (Rust) |
-| `tests/` | Integration tests (fake tart shim) |
+| `tests/` | CLI/security integration tests (fake Tart and vetu shims) |
 | `scripts/` | Install script and helpers |
 | `docs/` | Additional documentation |
 | `tests/e2e.rs` | End-to-end tests (requires `VMCRATE_E2E=1`) |
 | `USER_CASES.md` | User scenarios with commands and expected results |
 | `README.md` / `README.ru.md` | Documentation (Russian/English) |
+
+The CI matrix checks macOS/Tart and Linux/vetu host paths. Real Tart coverage is opt-in and requires a compatible cached image:
+
+```bash
+VMCRATE_E2E=1 cargo test --locked --test e2e -- --nocapture
+```
+
+The gated E2E test removes its uniquely named VM and isolated state on completion. Do not reuse its generated VM name for manual workloads.
 
 ## License
 

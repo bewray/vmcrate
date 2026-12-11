@@ -1,0 +1,143 @@
+schema = 1
+id = "agent-linux-arm64"
+status = "profile source; no promoted guest image or live validation"
+
+[host]
+os = "macos"
+arch = "arm64"
+
+[backend]
+kind = "tart"
+
+[guest]
+os = "ubuntu"
+release = "24.04"
+arch = "aarch64"
+
+[base_image]
+reference = "ghcr.io/cirruslabs/ubuntu@sha256:9e9d40768b0ebc54a2f63077bfd248c69c9f9bf0246539aa3d8668f5d0b35723"
+digest = "sha256:9e9d40768b0ebc54a2f63077bfd248c69c9f9bf0246539aa3d8668f5d0b35723"
+display_tag_at_resolution = "ghcr.io/cirruslabs/ubuntu:24.04"
+digest_kind = "OCI manifest digest returned by GHCR on 2026-12-11"
+minimum_disk_gb = 40
+published_minimum_disk_gb = 20
+known_default_login = "admin/admin; key setup and password-auth disablement required before use"
+
+[requirements]
+minimum_vcpus = 2
+minimum_memory_mib = 4096
+minimum_root_free_gib = 8
+minimum_root_free_gib_with_private_docker = 24
+
+[bootstrap]
+apt_snapshot = "20261211T000000Z"
+apt_packages = ["ca-certificates", "curl", "git", "gnupg", "python3", "tmux"]
+
+[agents.codex]
+version = "0.175.0"
+url = "https://github.com/openai/codex/releases/download/rust-v0.175.0/codex-package-aarch64-unknown-linux-musl.tar.gz"
+sha256 = "6eae104bf6fe9db0ab2549bd24153433e3cd85072a8f9a608de4071d49992c98"
+license = "Apache-2.0"
+binary = "/usr/local/bin/codex"
+ready_probe = "codex-version"
+archive_member = "bin/codex"
+primary = true
+
+[agents.opencode]
+version = "2.5.1"
+url = "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-arm64.tar.gz"
+sha256 = "6afc1b953127381518082622e338aec53d4f11f4840d99c3123e3b8845f23372"
+license = "MIT"
+binary = "/usr/local/bin/opencode"
+ready_probe = "opencode-version"
+archive_member = "opencode"
+primary = false
+
+[provider_defaults]
+wire_api = "responses"
+credential_store = "host-only state/broker/providers/<id>.credential"
+guest_auth = "dummy-key only; never actual provider key"
+models = "host-configured per provider; guest request cannot choose provider URL or auth"
+
+[bootstrap.tart_guest_agent]
+version = "0.15.0"
+url = "https://github.com/openai/tart-guest-agent/releases/download/v0.15.0/tart-guest-agent_0.15.0_linux_arm64.deb"
+sha256 = "13e7f91eb327f7e8db126826dafa89269da808f3b5199390980742e2cbff1163"
+license = "FSL-1.1-Apache-2.0"
+distribution = "runtime-user-download-only; do not vendor or redistribute"
+required_in_base = true
+
+[bootstrap.entrypoint]
+path = "bootstrap.sh"
+sha256 = "53b4e670f539fbb05c69c1a98e035c2cfa613371534bcd6c634f18f2e487f6df"
+
+[bootstrap.trusted_bake]
+path = "trusted-bake.sh"
+sha256 = "f2a6cbbf3cc7c774ab12435f08ec1d92d3de342b1b8592c770e07c91066b0703"
+network = "only a disposable builder without workspace or credentials; not safe-run bootstrap"
+
+[bootstrap.session_tool]
+name = "tmux"
+source = "Ubuntu 24.04 archive"
+versioning = "resolved from pinned Ubuntu snapshot"
+
+[private_docker]
+entrypoint = "install-private-docker.sh"
+enabled_only_by_explicit_flag = true
+host_socket_forwarding = false
+status = "trusted-bake installer and safe-run verification helper; live daemon/readiness not validated"
+storage_path = "/var/lib/docker"
+agent_group_authority = "docker group is guest-root-equivalent"
+
+[private_docker.installer]
+path = "install-private-docker.sh"
+sha256 = "64120080dd7cae84d66af154ded9e24238eb0372686e46cf70deeb3bad6520de"
+
+[private_docker.packages]
+docker-ce = "5:29.9.3-1~ubuntu.24.04~noble"
+docker-ce-cli = "5:29.9.3-1~ubuntu.24.04~noble"
+containerd.io = "2.4.3-1~ubuntu.24.04~noble"
+docker-buildx-plugin = "0.39.1-1~ubuntu.24.04~noble"
+docker-compose-plugin = "5.8.1-1~ubuntu.24.04~noble"
+
+[commands]
+stage = "prepare-artifacts.sh --bundle | tart exec -i VM tar -xzf - -C /tmp/vmcrate-profile"
+bootstrap = "tart exec VM sudo /tmp/vmcrate-profile/bootstrap.sh [--with-docker]"
+trusted_bake = "tart exec TRUSTED_BUILDER sudo /tmp/vmcrate-profile/trusted-bake.sh [--with-docker]"
+agent_default = "codex"
+agent_selection = "--agent codex|opencode"
+session_transport = "tmux"
+docker_probe = "docker info (only when private Docker install explicitly selected)"
+execution_transport = "Tart Guest Agent / tart exec; no IP or SSH required"
+
+[commands.ready_probe]
+path = "ready-probe.sh"
+sha256 = "89bb89d0e99dfcc0377e45aebfe293096d30846f6822f20f2eda7d32634cd415"
+program = "/tmp/vmcrate-profile/ready-probe.sh"
+docker_flag = "--with-docker"
+
+[paths]
+workspace_root = "/var/lib/vmcrate/workspaces"
+agent_binary = "/usr/local/bin/codex or /usr/local/bin/opencode selected by --agent"
+
+[network]
+direct_guest_egress = false
+policy_id = "host-mediated-v1"
+protocol_version = 1
+internet = "future controlled host reverse proxy over vsock with explicit policy grants; not implemented by this profile"
+host_port_bind_default = "127.0.0.1"
+
+[broker_bridge]
+runtime = "python3 standard library"
+transport = "persistent Tart Guest Agent stdio"
+protocol_version = 1
+status = "source bridge asset; host framing/provider/network dispatch is under implementation; no live bridge validation"
+guest_direct_network = false
+
+[broker_bridge.asset]
+path = "bridge.py"
+sha256 = "66fa599a5d81c43f0c34455b64807f377436fed799613b722016ef1a6c5b344a"
+
+[credentials]
+embedded = false
+long_lived_provider_credentials = "never provisioned by this profile"

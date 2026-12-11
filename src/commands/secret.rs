@@ -40,7 +40,7 @@ pub fn run(ctx: &Ctx, raw_name: &str, action: Option<SecretAction>) -> Result<i3
             ));
         }
         SecretAction::List => {
-            let items = crate::secrets::list(&ctx.state, &name);
+            let items = crate::secrets::list_checked(&ctx.state, &name)?;
             if items.is_empty() {
                 ui::info(format!("no secrets stored for '{name}'"));
                 return Ok(0);

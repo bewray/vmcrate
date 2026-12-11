@@ -5,6 +5,7 @@
 
 use crate::ctx::Ctx;
 use anyhow::{Result, bail};
+use std::net::IpAddr;
 use std::process::Command;
 
 /// Split `<vm>:<guest path>`; None when the spec is a plain host path.
@@ -17,7 +18,6 @@ fn parse_spec(spec: &str) -> Option<(String, String)> {
 }
 
 pub fn run(ctx: &Ctx, source: &str, destination: &str) -> Result<i32> {
-    crate::api::require_backend(&ctx.cfg)?;
     let (vm, guest, other, push) = match (parse_spec(source), parse_spec(destination)) {
         (Some((vm, guest)), None) => (vm, guest, destination.to_string(), false),
         (None, Some((vm, guest))) => (vm, guest, source.to_string(), true),
@@ -29,11 +29,21 @@ pub fn run(ctx: &Ctx, source: &str, destination: &str) -> Result<i32> {
         }
     };
     let name = ctx.normalize_name(&vm)?;
-    ctx.require_running(&name)?;
+    let ip = ctx.require_running(&name)?;
+    let user = ctx.state.conf_value(&name, "SSH_USER", "admin")?;
+    crate::security::check_ssh_user(&user)?;
 
     let mut cmd = Command::new("scp");
-    cmd.args(crate::ssh::ssh_opts(&ctx.state));
-    let spec = format!("{name}:{guest}");
+    cmd.args(crate::ssh::ssh_opts(&ctx.state, &name));
+    // Use the VM's live IP directly instead of relying on the user's SSH
+    // config alias. OpenSSH may resolve its config from the account database
+    // rather than the process HOME, while vmcrate can intentionally use an
+    // isolated HOME/state directory (for example in tests and automation).
+    let host = match ip.parse::<IpAddr>() {
+        Ok(IpAddr::V6(addr)) => format!("{user}@[{addr}]"),
+        _ => format!("{user}@{ip}"),
+    };
+    let spec = format!("{host}:{guest}");
     if push {
         cmd.arg(other).arg(spec);
     } else {

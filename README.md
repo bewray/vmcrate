@@ -1,271 +1,144 @@
 # vmcrate
 
-**vmcrate** — a manager of Tart-based VM sandboxes for safe AI-agent work on
-your code. Flat state files under `~/.vmcrate`, a predictable CLI and
-fail-closed security by default.
+**VM sandboxes for development and AI-agent work.** Run isolated macOS or Linux guests on a macOS host with Tart, or Linux guests on a Linux host with vetu. Share only selected project directories, deliver secrets separately, and manage repeatable multi-VM projects from the CLI.
 
-> Русская версия: [README.ru.md](README.ru.md)
+> [Русская версия](README.ru.md) · [User and operator wiki](wiki/README.md) · [Generated code wiki](openwiki/index.md) · [User cases and live verification](USER_CASES.md)
 
-Highlights:
+[![Rust](https://img.shields.io/badge/Rust-CLI-orange?logo=rust)](https://www.rust-lang.org/) [![Tart](https://img.shields.io/badge/Tart-macOS%20host-blue?logo=apple)](https://tart.run/) [![Tart guests](https://img.shields.io/badge/Tart%20guests-macOS%20%2B%20Linux-blue)](https://tart.run/) [![vetu](https://img.shields.io/badge/vetu-Linux%20host-yellow?logo=linux)](https://github.com/openai/vetu) [![vetu guests](https://img.shields.io/badge/vetu%20guests-Linux-yellow)](https://github.com/openai/vetu)
 
-* Sandboxes on Virtualization.framework (macOS) and, via the `vetu` backend,
-  Cloud Hypervisor (Linux): the guest is isolated from the host — the agent
-  only sees what is explicitly mounted.
-* Fail-closed security: a mount-root whitelist, system zones always denied, a
-  secret scanner, sanitized copies; every decision lands in the audit log.
-* Leak-free secrets: 0600 host storage, scp delivery, values travel through
-  stdin only — never argv, never logs.
-* Multi-VM projects: `vmcrate-compose.yaml` with `depends_on`, profiles and
-  per-OS images; `.env` values interpolate as `${VAR}`.
-* Custom VM images: `Sandboxfile.yaml` — a Dockerfile-style recipe producing
-  a reusable local image.
-* Guest-to-guest wiring: managed `/etc/hosts` blocks and `net pair` for
-  mac↔linux ssh trust without nested virtualization.
-* Multilingual output: `locale = "en" | "ru"` (Symfony-style catalogs with
-  `%placeholders%`); defaults from `LANG`.
+## What it does
 
-## Quick start
+- Creates, starts, inspects and removes guest VMs from the terminal.
+- Shares explicitly allowed host folders; sanitized mounts provide a filtered read-only copy.
+- Keeps secret values out of command arguments and delivers them to guests over SSH/SCP.
+- Runs idempotent provisioning scripts and builds reusable VM images from `Sandboxfile.yaml`.
+- Coordinates related VMs using compose files, dependency ordering, profiles and guest networking.
+- Records application logs and security decisions in an audit log.
 
-macOS 13+ on Apple Silicon, [Tart 2.x](https://tart.run)
-(`brew install openai/tools/tart`), `expect`/`ssh` (bundled with macOS).
+## Host and guest support
 
-Platforms:
+| Host | Backend | Guests | Current limitations |
+|---|---|---|---|
+| macOS 13+ on Apple Silicon | [Tart](https://tart.run) 2.x | macOS, Linux | Windows guest is not supported. |
+| Linux | [vetu](https://github.com/openai/vetu) | Linux | No host directory mounts, GUI or Rosetta through vmcrate. |
+| Linux with Tart installed | [Tart](https://tart.run) 2.x | macOS, Linux | Adapter permits selection; Linux/Tart runtime was not live-verified here. |
+| Windows | — | — | QEMU backend is reserved, not implemented. |
 
-| Host | Status |
-|---|---|
-| macOS 13+ (Apple Silicon) | supported today |
-| Linux | supported — `BACKEND=vetu` ([openai/vetu](https://github.com/openai/vetu); Linux guests only, no host mounts yet) |
-| Windows | todo — reserved `qemu` backend (see ROADMAP §8) |
+The configuration selects a default backend; each Compose service can override it with `backend: tart` or `backend: vetu`. The plan validates each service against the current host before mutation. Linux is admitted by both the Tart and Vetu adapter checks, so Compose can plan a mixed backend project there; the mixed path has shim-based CI coverage but no live Linux VM run. Managed peer networking (`links`, `compose net`, `net pair`) requires Tart endpoints on the shared NAT network; cross-backend links are rejected before VM creation. vmcrate does not configure Linux bridges or guest routing for vetu; its default network is host-local. Nested virtualization depends on the host and hypervisor.
 
-Guests: macOS and Linux today, Windows guest is reserved (`os list`).
+Compose services can select their own backend when the selected adapter is supported on that host. The legacy names `microvm`, `micro-vm` and `microsandbox` still resolve to Vetu; they do not select a separate microVM runtime. A standalone microVM SDK was evaluated but is not integrated as a supported backend. `apple` aliases reserved `avf`; `qwen` is not recognized.
+
+OpenVMM is reserved for future integration. Its name is recognized, but VM operations fail closed until the runtime and guest-agent contract is implemented and verified.
+
+Beta notes and validation limits: [0.3.0-beta.2](docs/releases/0.3.0-beta.2.md).
+
+## Install
+
+On macOS, install Tart and the system SSH tools, then build vmcrate:
 
 ```bash
-cd Infra/vmcrate
-scripts/install.sh --user    # build + install to ~/.local/bin — callable from
-                             # anywhere; re-run to pick up a new version
-                             # (system-wide: sudo scripts/install.sh)
-vmcrate init                                 # verify tart + generate the sandbox SSH key
-vmcrate create dev --mount ~/Dev/myproject   # clone the base image + mount
-vmcrate start dev                               # start in the background + wait for an IP
-vmcrate keyinstall dev                       # install the key into the guest (once)
-vmcrate exec dev 'uname -m'                  # run a command without logging in
-vmcrate stop dev && vmcrate rm dev -f   # clean up
+brew install openai/tools/tart
+scripts/install.sh --user
+vmcrate init
 ```
 
-A multi-VM project is two compose commands plus the global `ps`:
+On Linux, install vetu and follow its host setup for `/dev/kvm` access and required capabilities. Install `ssh`, `scp` and `expect`; `rsync` is needed for sanitized mounts (which are currently Tart-only). Linux defaults to vetu and Linux guests; set `backend = "vetu"` explicitly only when overriding the host default. See [Vetu installation](https://github.com/openai/vetu/blob/main/INSTALL.md) and the [configuration guide](wiki/configuration-and-troubleshooting.md).
+
+## Quick start on macOS/Tart
 
 ```bash
-vmcrate compose up      # depends_on ordering, parallel IP waits
-vmcrate compose down    # stop and remove everything, clean the ssh config
+vmcrate create dev --os macos --mount ~/Dev/myproject:work
+vmcrate start dev
+vmcrate keyinstall dev
+vmcrate exec dev uname -m
+vmcrate ssh dev
+vmcrate stop dev
+vmcrate rm dev -f
 ```
 
-`vmcrate ps` lists every sandbox (docker ps) — the project VMs are right
-there too.
+`exec` treats each trailing command argument literally and preserves its boundary on POSIX guest shells. Use `vmcrate exec dev sh -c 'command with shell syntax'` when shell operators or expansion are intentional. See the [managed SSH transport contract](docs/sandbox/ssh-transport.md).
 
-## Usage
+For a Linux guest on Tart, use `--os linux`. On a Linux host with vetu, Linux is the only supported guest OS. The first image pull may take several gigabytes.
 
-| Command | What it does |
-|---|---|
-| `create <name> [--os macos\|linux] [--image] [--cpu/--memory/--disk] [--rosetta] [--mount PATH[:ALIAS][:ro][:sanitize]]` | clone the base image into a new VM |
-| `start <name> [--gui]` · `restart [--gui/--headless]` | start · restart (docker restart; the flags switch the display mode) |
-| `ssh <name>` · `exec <name> <cmd…>` | interactive login · run a command without one |
-| `keyinstall <name>` | install the SSH key into the guest (once, after create+start) |
-| `ip <name>` · `ps` · `logs <name>` · `info <name>` | guest IP · all sandboxes · log tail · one VM.s facts · pre-pull an image |
-| `cp <vm>:<path> <path>` · `cp <path> <vm>:<path>` | copy files host↔guest (docker cp syntax) |
-| `stop <name>` · `restart <name>` · `rm <name> [-f]` | stop · restart (docker restart) · remove the VM with its metadata |
-| `mount <name> add\|list\|remove` | mounts: several paths via repeatable `--path`, `remove --alias` |
-| `sync <name>` | rebuild the sanitized mount copies |
-| `secret <name> set\|setf\|list\|rm\|push\|wipe` | secrets: host storage + delivery into the guest |
-| `provision <name> --script … [--force] [--only]` | idempotent bootstrap (sha256 markers) |
-| `os list` | the guest OS catalog and per-OS default images |
-| `init` | verify the backend binary and generate the sandbox SSH key |
-| `compose [-f file] config\|pull\|up\|stop\|restart\|down\|exec\|logs\|net` | project orchestration |
-| `build [-f Sandboxfile.yaml] [--tag] [--env-file]` | build a reusable VM image |
-| `net pair\|unpair <a> <b>` | guest→guest ssh trust |
-| `-v/-q`, `RUST_LOG` | log levels; log files live in `$STATE_DIR/logs/` |
+On a Linux host, create a Linux VM with `vmcrate create dev`, then use the same `start`, `keyinstall`, `exec`, `stop` and `rm` commands. Linux defaults to vetu/Linux; host mounts are unavailable on that backend.
 
-## Security (fail closed)
+## VM resources and defaults
 
-* Only explicitly added mounts, and only from the `allowed_mount_roots`
-  whitelist (default `~/Dev`); every mount is re-checked on each `up`.
-* System zones (`$HOME`, `/`, `/Users`, `/System`, `/Library`, `/private`,
-  `/etc`, `/usr`, `/bin`, `/sbin`, `/var`, `/opt`) are always denied —
-  `--force` does not help. Paths are canonicalized: `..`-traversal and
-  symlink escapes do not get through.
-* VM names, mount aliases and SSH_USER pass a character whitelist at the
-  boundary — host path traversal and guest shell injection are impossible;
-  SSH_PASSWORD travels to expect via the environment, never the script.
-* Secrets inside mounts (`.ssh`, `.env`, `*.pem`, `id_rsa*`, …): the
-  `secret_policy = "deny"|"warn"` policy; the knowing bypass is
-  `mount add --force` (a loud warning + an audit record). `.env.example` is
-  not a secret, `.git`/`node_modules` are not scanned, depth is
-  `secret_scan_depth`.
-* **Sanitized mounts** (`--sanitize`) never hand the guest the original: an
-  rsync copy without secrets (full tree walk, no depth limit) is built under
-  `~/.vmcrate/sync/<name>/<alias>/`; it is read-only in the guest.
-* The secret storage (`$STATE_DIR/secrets/`) is never mountable — not even as
-  a subdirectory, not even with `--force`.
-* Every security decision is a flat line in `$STATE_DIR/logs/audit.log`:
-  `mount_allowed`, `mount_denied`, `secret_pushed`, `provision_step_done`, …
-
-A dedicated regression suite for sandbox escapes: `cargo test --test security`.
-
-## Projects
-
-### compose — multi-VM from one file (`vmcrate-compose.yaml`)
-
-```yaml
-settings:
-  prefix: myproj-             # VM names: myproj-<name>
-
-vm:
-  - name: mac-builder
-    os: macos                 # macos | linux | windows (reserved)
-    cpu: 8
-    mounts: ["../project:work:sanitize", "../docs:docs:ro"]
-    secrets: [NPM_TOKEN]      # delivered into the guest after up
-    provision: [bootstrap/01-tools.sh]
-    links: [linux-runner]     # /etc/hosts peer records in both guests
-    auto_provision: true
-  - name: linux-runner
-    os: linux
-    depends_on: [mac-builder]
-    profiles: [full]
-```
-
-`depends_on` defines the start order (topological levels); IP waits inside a
-level run in parallel; `profiles` are enabled with `--profile`; after `up`,
-`links` syncs the managed `/etc/hosts` block inside every linked guest
-(`<name>.vmcrate.local` → IP) — a working mac↔linux setup without nested
-virtualization; `compose net status|sync` shows the state and re-syncs after a
-DHCP change. `vmcrate net pair a b` grants guest `a` ssh access to `b` (the
-keypair lives on the host; `--push-key` copies the private half into a guest —
-a knowing, warned-about risk).
-
-### Sandboxfile — your own VM image (Dockerfile-style)
-
-```yaml
-from: ghcr.io/cirruslabs/ubuntu:latest   # the base image
-tag: myproj-base                         # the built image name
-os: linux                                # optional
-run:                                     # steps in order, like RUN
-  - scripts/01-apt.sh                    # a script file (relative to the recipe)
-  - apt-get install -y curl              # an inline command
-```
-
-`vmcrate build` clones the base, applies the steps over ssh and stops the VM —
-the stopped VM is the image (`tart list` sees it). In a compose project it is attached
-with `build: Sandboxfile.yaml` and built lazily on the first `up`; specifying
-`image` and `build` together is an error. Rebuilding over an existing tag is
-refused (`rm` first).
-
-### .env — values for `${VAR}` in the YAML
-
-A `.env` file sits next to the compose file or the recipe (docker-compose
-format: `KEY=value`, `#` comments, `export`, quotes):
-
-```yaml
-settings:
-  prefix: ${PREFIX:-sandbox-}
-vm:
-  - name: ${SVC}
-    image: ${IMAGE:?set IMAGE in .env}
-    mounts: ["${DIR}/src:work"]
-```
-
-* Operators: `${VAR}`, `${VAR:-default}` (unset and empty), `${VAR-default}`
-  (unset only), `${VAR:?text}` — an error when the variable is missing;
-  `$$` is a literal `$`.
-* Precedence: shell variable > `.env` > default; `--env-file PATH` points at
-  an explicit file (must exist).
-* Scope — host-side fields only; `$` inside guest `run:` steps is expanded by
-  the guest shell.
-* `.env` is not for secrets: an interpolated value is visible in
-  `compose config`; tokens go through `vmcrate secret`, and `.env` files inside
-  mounted directories are banned by the SecretScanner anyway.
-
-## Configuration
-
-Precedence: env (`VMCRATE_*`) → `~/.config/vmcrate/config.toml` → defaults.
-Every key is addressable as `VMCRATE_<KEY>` (e.g. `VMCRATE_TART_BIN`,
-`VMCRATE_STATE_DIR`, `VMCRATE_LOCALE`).
+Set defaults in `~/.config/vmcrate/config.toml`; `vmcrate create` flags override them for one VM:
 
 ```toml
-locale = "en"                   # interface language: en | ru (default from $LANG)
-backend = "tart"                # the hypervisor: "tart" (macOS) or "vetu" (Linux);
-                                # avf/qemu stay reserved (fail-closed)
-vetu_bin = "vetu"               # only meaningful with BACKEND=vetu
-tart_bin = "tart"
-vm_name_prefix = "sandbox-"
-default_os = "macos"           # macos | linux
+default_os = "macos"
 default_cpu = 4
 default_memory_mb = 4096
-default_disk_gb = 60            # grow-only (a tart limitation)
-allowed_mount_roots = ["/Users/you/Dev"]
-ip_wait_seconds = 180
-secret_policy = "deny"          # deny | warn
-secret_scan_depth = 4
-ssh_config_sync = true          # the managed block in ~/.ssh/config
-state_dir = "/Users/you/.vmcrate"
+default_disk_gb = 60
 
-[image]                         # per-OS default images (create/compose)
+[image]
 macos = "ghcr.io/cirruslabs/macos-tahoe-base:latest"
 linux = "ghcr.io/cirruslabs/ubuntu:latest"
 ```
 
-Interface language: `locale = "en" | "ru"` (or the `VMCRATE_LOCALE`
-variable); when unset it is derived from `LANG` (`ru*` → Russian). An
-unsupported locale is a configuration error (fail closed). Messages follow
-the Symfony style: catalogs with dotted keys and `%placeholders%`
-(`src/i18n.rs`).
+The built-in resource defaults are 4 vCPUs, 4096 MiB RAM and 60 GB disk. Guest OS defaults to macOS on Tart and Linux on vetu. Image defaults are selected by guest OS. Compose services inherit the configured backend unless they set `backend` individually. Override resources per VM with `--cpu`, `--memory` (MiB) and `--disk` (GB), for example:
 
-## Observability
-
-User-plane: the `[vmcrate] …` prefix, in the configured locale. Operator
-plane: `tracing` on stderr (WARN by default; `-v` → DEBUG, `-vv` → TRACE,
-`-q` → errors only, `RUST_LOG` beats the flags) and the full DEBUG stream in
-`$STATE_DIR/logs/vmcrate.YYYY-MM-DD.log` (daily rotation, 14-day retention).
-Security decisions are duplicated into `$STATE_DIR/logs/audit.log`.
-
-## State files
-
-```text
-~/.vmcrate/
-├── <name>.conf                  # KEY=value (BASE_IMAGE, OS, SSH_*, CPU, DISK_GB, ROSETTA, IP, …)
-├── <name>.mounts                # host<TAB>alias[<TAB>flags] (ro, force, sanitize)
-├── <name>.pid                   # pid of the tart run process
-├── secrets/<name>/<KEY>         # secret values (0o600)
-├── provisioned/<name>/          # provision step markers (sha256)
-├── logs/                        # tart run, vmcrate.YYYY-MM-DD.log, audit.log
-├── sync/<name>/<alias>/         # sanitized mount copies (secret-free)
-└── id_ed25519_sandbox(.pub)     # the SSH key of every sandbox
+```bash
+vmcrate create worker --os linux --cpu 8 --memory 8192 --disk 120
 ```
 
-The `# BEGIN/END vmcrate-managed` block in `~/.ssh/config` provides a
-`Host <name>` entry (IP, User, IdentityFile) after every successful `start` and
-is removed on `rm`; everything outside the block is untouched. Disable
-with `ssh_config_sync = false`.
+CPU and memory are applied at each `start`; disk sizing is requested just after cloning. Both supported backends can grow a cloned disk but cannot shrink it. If the requested size is smaller than the base image disk, vmcrate warns and the guest keeps the base disk size.
 
-## Docs
+The equivalent environment defaults are `VMCRATE_DEFAULT_CPU`, `VMCRATE_DEFAULT_MEMORY_MB`, `VMCRATE_DEFAULT_DISK_GB` and `VMCRATE_DEFAULT_OS`. Compose entries can set `cpu`, `memory_mb` and `disk_gb`; omitted values use the global defaults. See the [configuration guide](wiki/configuration-and-troubleshooting.md).
 
-* [**ARCHITECTURE.md**](ARCHITECTURE.md) — layers, module map, platform seam
-* [**ROADMAP.md**](ROADMAP.md) — plan, decisions and status
-* [**USER_CASES.md**](USER_CASES.md) — scenarios UC-01…UC-10
+## Common workflows
+
+```bash
+# Multiple mounts
+vmcrate mount dev add --path ~/Dev/app:work --path ~/Dev/spec:spec:ro
+
+# Secrets: the value is read from stdin
+printf '%s' "$NPM_TOKEN" | vmcrate secret dev set NPM_TOKEN
+vmcrate secret dev push --key NPM_TOKEN
+
+# Provider keys are stored on the host and never passed as arguments
+printf '%s' "$OPENAI_API_KEY" | vmcrate provider set openai-dev --kind openai --model MODEL_ID
+vmcrate provider set local-fixture --kind local --port 8765 --model MODEL_ID
+vmcrate provider list
+
+`provider set --kind openai` rejects terminal input and reads a bounded key from piped or redirected stdin. The local Responses option stores no credential and only targets the explicit loopback port. `provider list` never displays key values. See the [provider and run contract](docs/sandbox/run-contract.md).
+
+# Repeatable guest setup
+vmcrate provision dev --script scripts/bootstrap.sh
+
+# Project VMs and custom image
+vmcrate compose -f vmcrate-compose.yaml up
+vmcrate build -f Sandboxfile.yaml
+```
+
+The full command list is in [the CLI reference](wiki/cli.md); task-based walkthroughs are in [the wiki](wiki/README.md).
+
+## Security model
+
+Mounts must be explicitly added and remain under configured `allowed_mount_roots` (default `~/Dev`). System paths and the vmcrate secret store are denied. Secret-looking files are rejected or warned about according to `secret_policy`; sanitized copies exclude configured secret patterns and are read-only. Secret values are not stored in argv or audit logs. See [mounts and security](wiki/mounts-and-security.md) and [secrets](wiki/secrets-and-oauth.md).
+
+SSH host keys are pinned in `$STATE_DIR/ssh_known_hosts` per VM name; changed keys are rejected, and `vmcrate rm` removes the pin. The first connection uses OpenSSH `accept-new`, so it trusts the first key seen. Run guests on a trusted host network.
+
+### Host Docker access
+
+Linux VMs can opt in to the selected host Docker context with `vmcrate docker enable NAME`; use `vmcrate docker disable NAME` to revoke access. The setting is off by default. The selected Docker context must point to a local Unix socket named `docker.sock`; TCP endpoints and non-Linux guests are rejected. vmcrate forwards that socket over the VM's pinned SSH connection to `/tmp/vmcrate-docker.sock` inside the guest. Set `DOCKER_HOST=unix:///tmp/vmcrate-docker.sock` in the guest to use it; the guest SSH server must allow remote Unix socket forwarding. This grants guest processes the host Docker daemon's authority, which commonly includes root-equivalent control of the host and potential access to host files. Enable it only for guests and workloads you trust. `info` reports whether access is enabled. The forward starts with the VM and is terminated on stop or removal.
+
+## State and diagnostics
+
+Default state is `~/.vmcrate`; set `VMCRATE_STATE_DIR` to change it. `vmcrate doctor --name NAME` performs bounded, read-only backend and operation-journal checks for one VM. It reports unfinished intent without deciding whether it is active or interrupted, and does not reconcile or repair operations. `vmcrate info NAME`, `vmcrate logs NAME`, `-v`/`-vv`, and `RUST_LOG` also help diagnose a guest. Security events are in `$STATE_DIR/logs/audit.log`. See the [doctor contract](docs/sandbox/recovery-contract.md).
 
 ## Development
 
 ```bash
-cargo test                       # 117 unit + 70 cli + 16 security (fake tart/vetu/rsync/ssh/expect/scp shims)
-cargo test --test security       # the security suite only: sandbox escapes and injections
-VMCRATE_E2E=1 cargo test --test e2e   # a full cycle against the real Tart (outside CI)
-cargo llvm-cov --summary-only    # line coverage ≥85%
-cargo clippy --all-targets -- -D warnings && cargo fmt --check
-cargo mutants -f 'src/security.rs' -f 'src/ssh.rs'   # mutation-check the security code
-scripts/install.sh --user         # reinstall the binary after code changes
+cargo test
+VMCRATE_E2E=1 cargo test --test e2e -- --nocapture
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
 ```
 
-The harness is shared (`tests/common`): `tart`/`rsync`/`ssh`/`expect`/`scp`
-shims and an isolated `HOME` per test; tests clean up after themselves even
-on panic. All OS-specific code lives in `src/platform.rs`, the single seam
-for future backends (the windows guest is reserved and rejected with a clear
-message).
+The default suite uses fake hypervisor/SSH tools. The gated E2E test uses real Tart and requires a cached compatible image. See [test coverage](wiki/testing.md) and [live user cases](USER_CASES.md).
+
+## License
+
+See [LICENSE](LICENSE) if present in this checkout.

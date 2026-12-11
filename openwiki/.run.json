@@ -1,0 +1,372 @@
+{
+  "schemaVersion": 1,
+  "runId": "bac409fe-4572-4b61-8aa3-a719ad72199b",
+  "mode": "update",
+  "phase": "generating",
+  "startedAt": "2026-12-10T08:39:13.196Z",
+  "language": "en",
+  "languageChanged": false,
+  "requiredRewritePages": [],
+  "initialPages": [
+    "/openwiki/architecture/system-boundaries.md",
+    "/openwiki/architecture/vm-state-and-persistence.md",
+    "/openwiki/integrations/hypervisor-backends.md",
+    "/openwiki/operations/configuration-and-diagnostics.md",
+    "/openwiki/quickstart.md",
+    "/openwiki/security/mounts-and-secret-boundaries.md",
+    "/openwiki/security/secrets-and-oauth.md",
+    "/openwiki/testing/test-strategy.md",
+    "/openwiki/workflows/compose-build-provision-network.md",
+    "/openwiki/workflows/vm-lifecycle.md"
+  ],
+  "sourceFingerprint": "sha256:9057b9c38416c9ba848586a6965ae4c90c5d7486f40d2c41ff693212e35b2859",
+  "targetGitHead": "ac098769bfc012da37f47ecacc2d7314972e15ab",
+  "planningContext": "Refresh generated code documentation for the current implementation. Verify SSH TOFU host-key pinning (per-VM HostKeyAlias, state ssh_known_hosts, accept-new and cleanup on rm) and its first-connection caveat. Also document host-aware Tart/macOS versus vetu/Linux defaults, current guest/backend capabilities, Tart-only managed peer networking, early feature preflight and resource defaults. Do not edit the manual wiki or README.",
+  "actor": {
+    "producerActor": "openwiki/0.9.0",
+    "metadataModel": "gpt-5.6-luna"
+  },
+  "previousLastUpdate": {
+    "updatedAt": "2026-12-09T22:18:44.608Z",
+    "command": "update",
+    "gitHead": "ac098769bfc012da37f47ecacc2d7314972e15ab",
+    "model": "gpt-5.6-luna",
+    "status": "complete",
+    "language": "en"
+  },
+  "baseGitHead": "ac098769bfc012da37f47ecacc2d7314972e15ab",
+  "wikiGoal": "A code wiki for this repository.",
+  "beforeContentSnapshot": "78f887f65323f91662e21d9f87fff93dec063ba5e1e1295c8cb90ae015b0534d",
+  "preparedWiki": {
+    "generatedProvenance": [
+      {
+        "page": "/openwiki/architecture/system-boundaries.md",
+        "bodyHash": "65faff98dbd10074098b65b98c655f8088c85b47c675df4fdb3254c4b520365f",
+        "generated": {
+          "by": "openwiki/0.9.0",
+          "at": "2026-12-09T21:54:14.418Z"
+        }
+      },
+      {
+        "page": "/openwiki/architecture/vm-state-and-persistence.md",
+        "bodyHash": "652a2b402837eeeb48e62bd79e20f82b4bee676297ba6a44a9db6c50fea52767",
+        "generated": {
+          "by": "openwiki/0.9.0",
+          "at": "2026-12-09T21:54:14.418Z"
+        }
+      },
+      {
+        "page": "/openwiki/integrations/hypervisor-backends.md",
+        "bodyHash": "b78ab593d117c738bc9bf17a25a43cef953fc8a36d2788af0a8b5d4a25e35733",
+        "generated": {
+          "by": "openwiki/0.9.0",
+          "at": "2026-12-09T21:54:14.418Z"
+        }
+      },
+      {
+        "page": "/openwiki/operations/configuration-and-diagnostics.md",
+        "bodyHash": "32341c28767f3a429a8ead67ce20f0fa0337fa3cbe5639dd7dec04e170c8ca7f",
+        "generated": {
+          "by": "openwiki/0.9.0",
+          "at": "2026-12-09T21:54:14.418Z"
+        }
+      },
+      {
+        "page": "/openwiki/quickstart.md",
+        "bodyHash": "778cd2c2bdb651622cdaca7a1dc6f971c8970104de7dbabd45fed897165f6e01",
+        "generated": {
+          "by": "openwiki/0.9.0",
+          "at": "2026-12-09T21:54:14.418Z"
+        }
+      },
+      {
+        "page": "/openwiki/security/mounts-and-secret-boundaries.md",
+        "bodyHash": "920bc8b56db37c91edf1aa8fbdea174d43d33bf0e9e2536121bbb0fab484ba7c",
+        "generated": {
+          "by": "openwiki/0.9.0",
+          "at": "2026-12-09T21:54:14.418Z"
+        }
+      },
+      {
+        "page": "/openwiki/security/secrets-and-oauth.md",
+        "bodyHash": "9fcd97f76544b5ec5c89f7da01958a5e4d01f3348ea15d2e58f13bae3bb05ded",
+        "generated": {
+          "by": "openwiki/0.9.0",
+          "at": "2026-12-09T21:54:14.418Z"
+        }
+      },
+      {
+        "page": "/openwiki/testing/test-strategy.md",
+        "bodyHash": "d05ab11f1ad679d3d994938393908c129874a5a57c816fb887cc61d259b990e4",
+        "generated": {
+          "by": "openwiki/0.9.0",
+          "at": "2026-12-09T21:54:14.418Z"
+        }
+      },
+      {
+        "page": "/openwiki/workflows/compose-build-provision-network.md",
+        "bodyHash": "0b7b0b485ba3f943d0102a16dcda6bc6c23f844c0ddffecf32a3456d9acb6aa6",
+        "generated": {
+          "by": "openwiki/0.9.0",
+          "at": "2026-12-09T21:54:14.418Z"
+        }
+      },
+      {
+        "page": "/openwiki/workflows/vm-lifecycle.md",
+        "bodyHash": "5d4a0af52778f910e23f0bbf760b343f46717fa265ad6b6143cc6f096efb8db3",
+        "generated": {
+          "by": "openwiki/0.9.0",
+          "at": "2026-12-09T21:54:14.418Z"
+        }
+      }
+    ]
+  },
+  "plan": {
+    "pages": [
+      {
+        "id": "9f18b7f0-dace-4709-a440-ace759cd4e73",
+        "path": "/openwiki/architecture/system-boundaries.md",
+        "title": "System Boundaries and Runtime Architecture",
+        "purpose": "Refresh the generated runtime boundary map around CLI/context construction, backend-neutral API admission, early capability preflight, and the separation between command orchestration, persistent state, and Tart/vetu implementations.",
+        "seedPaths": [
+          "src/api.rs",
+          "src/backends/mod.rs",
+          "src/cli.rs",
+          "src/commands/mod.rs",
+          "src/config.rs",
+          "src/ctx.rs",
+          "src/main.rs",
+          "tests/cli.rs"
+        ],
+        "relatedPages": [
+          "/openwiki/architecture/vm-state-and-persistence.md",
+          "/openwiki/integrations/hypervisor-backends.md",
+          "/openwiki/operations/configuration-and-diagnostics.md",
+          "/openwiki/workflows/vm-lifecycle.md"
+        ],
+        "instructions": [
+          "Resolve the committed stale and unresolved claims against the current API and backend-selection code; do not broaden into manual wiki or README content.",
+          "Use Mermaid for the runtime call flow and show feature validation occurring before VM/state mutation where supported by source."
+        ],
+        "status": "pending"
+      },
+      {
+        "id": "b271862d-1583-4575-8f32-8344b13d8e43",
+        "path": "/openwiki/architecture/vm-state-and-persistence.md",
+        "title": "VM State and Persistence",
+        "purpose": "Document the current per-VM configuration and state files, resource defaults, IP/runtime metadata, SSH known-hosts store, and deletion cleanup invariants that make VM recreation safe.",
+        "seedPaths": [
+          "src/commands/create.rs",
+          "src/commands/lifecycle.rs",
+          "src/commands/start.rs",
+          "src/config.rs",
+          "src/ssh.rs",
+          "src/sshconfig.rs",
+          "src/state.rs",
+          "tests/common/mod.rs"
+        ],
+        "relatedPages": [
+          "/openwiki/operations/configuration-and-diagnostics.md",
+          "/openwiki/security/mounts-and-secret-boundaries.md",
+          "/openwiki/workflows/vm-lifecycle.md"
+        ],
+        "instructions": [
+          "Explicitly verify that per-VM HostKeyAlias entries use state ssh_known_hosts and that rm removes the pinned host key; distinguish persistent conf defaults from backend runtime state.",
+          "Resolve the committed stale and unresolved claims for create/start/lifecycle against current source.",
+          "Use an ER or flow diagram for the state files and lifecycle transitions where useful."
+        ],
+        "status": "pending"
+      },
+      {
+        "id": "032eb79f-f7e3-4ddb-b7ba-82a919431322",
+        "path": "/openwiki/integrations/hypervisor-backends.md",
+        "title": "Hypervisor Backends",
+        "purpose": "Refresh the backend contract and capability matrix for host-aware Tart/macOS and vetu/Linux defaults, supported guest operating systems, resource operations, headless/mount/Rosetta limitations, and reserved backends.",
+        "seedPaths": [
+          "src/api.rs",
+          "src/backends/mod.rs",
+          "src/backends/tart.rs",
+          "src/backends/vetu.rs",
+          "src/commands/create.rs",
+          "src/config.rs",
+          "src/platform.rs",
+          "tests/cli.rs"
+        ],
+        "relatedPages": [
+          "/openwiki/architecture/system-boundaries.md",
+          "/openwiki/operations/configuration-and-diagnostics.md",
+          "/openwiki/workflows/compose-build-provision-network.md",
+          "/openwiki/workflows/vm-lifecycle.md"
+        ],
+        "instructions": [
+          "Document Tart as the macOS-host default and vetu as the Linux-host default, while clearly separating implemented capabilities from reserved avf/qemu and unsupported Windows guests.",
+          "Include a concise capability table grounded in select, guest_supported, validate_features, platform defaults, and both backend implementations.",
+          "Resolve all committed stale backend claims against current source."
+        ],
+        "status": "pending"
+      },
+      {
+        "id": "76a88c69-f182-477a-8fcc-0cfeb2d42f01",
+        "path": "/openwiki/operations/configuration-and-diagnostics.md",
+        "title": "Configuration and Diagnostics",
+        "purpose": "Refresh configuration precedence, host-aware backend and guest/image/resource defaults, readiness timeout behavior, early feature failures, SSH trust-store diagnostics, and the observable state/log surfaces used to troubleshoot operations.",
+        "seedPaths": [
+          "src/backends/mod.rs",
+          "src/commands/info.rs",
+          "src/commands/init.rs",
+          "src/commands/ps.rs",
+          "src/config.rs",
+          "src/platform.rs",
+          "src/ssh.rs",
+          "src/state.rs",
+          "tests/cli.rs"
+        ],
+        "relatedPages": [
+          "/openwiki/architecture/vm-state-and-persistence.md",
+          "/openwiki/integrations/hypervisor-backends.md",
+          "/openwiki/testing/test-strategy.md",
+          "/openwiki/workflows/vm-lifecycle.md"
+        ],
+        "instructions": [
+          "Document concrete defaults: per-OS images, default OS, CPU, memory, disk, and SSH readiness timeout, plus the defaults selected by host OS.",
+          "Explain that vetu feature limitations and guest/backend mismatches fail before state creation where the command path performs preflight.",
+          "Include the SSH first-connection caveat: accept-new pins the first key seen for each alias, but trust is not independently authenticated on that first connection; later key changes fail and rm cleanup permits recreation.",
+          "Resolve the committed diagnostics/configuration claims against current source without editing manual wiki or README content."
+        ],
+        "status": "pending"
+      },
+      {
+        "id": "048be930-28dc-48dc-be5d-bf7281a43c08",
+        "path": "/openwiki/security/mounts-and-secret-boundaries.md",
+        "title": "Mounts And Secret Boundaries",
+        "purpose": "Reconcile stale or unresolved Claims and update this page from current repository evidence while preserving unaffected accurate content.",
+        "seedPaths": [
+          "src/commands/mount.rs",
+          "src/commands/start.rs",
+          "src/mounts.rs"
+        ],
+        "relatedPages": [],
+        "instructions": [],
+        "status": "pending"
+      },
+      {
+        "id": "b841b524-8196-4360-8864-3e8cfb1d8cdd",
+        "path": "/openwiki/security/secrets-and-oauth.md",
+        "title": "Secrets And Oauth",
+        "purpose": "Reconcile stale or unresolved Claims and update this page from current repository evidence while preserving unaffected accurate content.",
+        "seedPaths": [
+          "src/secrets.rs"
+        ],
+        "relatedPages": [],
+        "instructions": [],
+        "status": "pending"
+      },
+      {
+        "id": "dc12e1ce-0ebd-4867-8194-7f397d889998",
+        "path": "/openwiki/testing/test-strategy.md",
+        "title": "Test Strategy",
+        "purpose": "Refresh the verification map for backend-neutral behavior, host-aware platform policy, early capability preflight, SSH trust options and cleanup, lifecycle readiness, compose networking, and security invariants.",
+        "seedPaths": [
+          "CONTRIBUTING.md",
+          "src/api.rs",
+          "src/backends/mod.rs",
+          "src/commands/create.rs",
+          "src/net.rs",
+          "src/platform.rs",
+          "src/ssh.rs",
+          "tests/cli.rs",
+          "tests/e2e.rs",
+          "tests/security.rs"
+        ],
+        "relatedPages": [
+          "/openwiki/integrations/hypervisor-backends.md",
+          "/openwiki/security/mounts-and-secret-boundaries.md",
+          "/openwiki/workflows/compose-build-provision-network.md",
+          "/openwiki/workflows/vm-lifecycle.md"
+        ],
+        "instructions": [
+          "Identify focused unit and integration tests that verify HostKeyAlias, state-owned known_hosts, accept-new behavior, Tcl/password boundaries, platform defaults, guest/backend capability gates, and security preflight ordering.",
+          "Resolve the committed stale test-strategy claim against current CONTRIBUTING.md and test sources.",
+          "Use a small Mermaid test-flow diagram only if it clarifies the relationship between unit, CLI, security, and end-to-end coverage; avoid inventing test infrastructure."
+        ],
+        "status": "pending"
+      },
+      {
+        "id": "14a96bc5-f660-482b-abbf-ab1cc1ba2c6c",
+        "path": "/openwiki/workflows/compose-build-provision-network.md",
+        "title": "Compose Build, Provision, and Network Workflow",
+        "purpose": "Refresh the compose workflow from specification/build through VM creation and provisioning, with current peer-link synchronization semantics and the Tart-only managed networking boundary.",
+        "seedPaths": [
+          "src/api.rs",
+          "src/commands/compose.rs",
+          "src/compose.rs",
+          "src/net.rs",
+          "src/provision.rs",
+          "src/ssh.rs",
+          "tests/cli.rs",
+          "tests/e2e.rs"
+        ],
+        "relatedPages": [
+          "/openwiki/architecture/system-boundaries.md",
+          "/openwiki/integrations/hypervisor-backends.md",
+          "/openwiki/operations/configuration-and-diagnostics.md",
+          "/openwiki/workflows/vm-lifecycle.md"
+        ],
+        "instructions": [
+          "Document that managed peer networking depends on Tart guests' reachable shared NAT and managed /etc/hosts blocks, while vetu default networking is host-local and vmcrate refuses managed peer networking rather than configuring bridges or guest routing.",
+          "Preserve the distinction between provisioning over SSH and backend-specific host-directory mounts; capture sync behavior when peers are down or IPs are unavailable.",
+          "Resolve the committed stale compose, provisioning, and networking claims against current source.",
+          "Use Mermaid for the compose-to-provision-to-network sequence."
+        ],
+        "status": "pending"
+      },
+      {
+        "id": "2a4ee4ea-36c3-4f35-831c-2612b9eba79a",
+        "path": "/openwiki/workflows/vm-lifecycle.md",
+        "title": "VM Lifecycle",
+        "purpose": "Refresh the end-to-end create/start/SSH/stop/restart/remove workflow, including preflight ordering, resource application, readiness waiting, per-VM SSH TOFU pinning, and host-key cleanup on removal.",
+        "seedPaths": [
+          "src/api.rs",
+          "src/backends/tart.rs",
+          "src/backends/vetu.rs",
+          "src/commands/create.rs",
+          "src/commands/lifecycle.rs",
+          "src/commands/start.rs",
+          "src/ssh.rs",
+          "src/state.rs",
+          "tests/cli.rs",
+          "tests/e2e.rs"
+        ],
+        "relatedPages": [
+          "/openwiki/architecture/vm-state-and-persistence.md",
+          "/openwiki/integrations/hypervisor-backends.md",
+          "/openwiki/operations/configuration-and-diagnostics.md",
+          "/openwiki/security/mounts-and-secret-boundaries.md"
+        ],
+        "instructions": [
+          "Resolve the committed stale and unresolved lifecycle claims against current source and focused tests.",
+          "Show validation and backend capability preflight before clone/state mutation, resource defaults and disk growth behavior, TCP readiness waiting before expect, and SSH options including per-VM HostKeyAlias, state ssh_known_hosts, accept-new, and rm cleanup.",
+          "State the first-connection caveat precisely and distinguish host-key pinning from identity verification.",
+          "Use a Mermaid state diagram or sequence diagram for the lifecycle and SSH connection path."
+        ],
+        "status": "pending"
+      },
+      {
+        "id": "26cc615b-46ac-4747-8284-2eba32017a20",
+        "path": "/openwiki/quickstart.md",
+        "title": "Quickstart",
+        "purpose": "Reconcile stale or unresolved Claims and update this page from current repository evidence while preserving unaffected accurate content.",
+        "seedPaths": [
+          "README.md",
+          "src/cli.rs",
+          "wiki/getting-started.md"
+        ],
+        "relatedPages": [],
+        "instructions": [],
+        "status": "pending"
+      }
+    ],
+    "deletePages": [],
+    "deferredClaimPages": []
+  }
+}

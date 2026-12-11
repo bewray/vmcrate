@@ -40,7 +40,7 @@ pub fn run(
         ui::warn(w);
     }
     let tag = tag.unwrap_or(&recipe.tag).to_string();
-    build_recipe(ctx, &recipe, &tag)?;
+    build_recipe(ctx, &recipe, &tag, None)?;
     ui::info(format!(
         "built image '{tag}' — reference it in a compose file as image: {tag}"
     ));
@@ -49,11 +49,20 @@ pub fn run(
 
 /// Build the image: clone the base, boot, keyinstall, run the ordered steps,
 /// stop. Shared with the compose layer (a `build:` entry builds on demand).
-pub fn build_recipe(ctx: &Ctx, recipe: &Recipe, tag: &str) -> Result<()> {
+pub fn build_recipe(
+    ctx: &Ctx,
+    recipe: &Recipe,
+    tag: &str,
+    backend: Option<crate::backends::BackendKind>,
+) -> Result<()> {
     // the tag becomes a VM name during the build — the same traversal and
     // injection surface as `create` (the recipe may come from any Sandboxfile)
     crate::security::check_vm_name(tag)?;
-    if crate::api::vm_exists(&ctx.cfg, tag)? {
+    let mut selected_cfg = ctx.cfg.clone();
+    if let Some(kind) = backend {
+        selected_cfg.backend = kind;
+    }
+    if crate::api::vm_exists(&selected_cfg, tag)? {
         bail!("image '{tag}' already exists — remove it first: vmcrate rm {tag} -f");
     }
     ui::info(format!(
@@ -65,6 +74,7 @@ pub fn build_recipe(ctx: &Ctx, recipe: &Recipe, tag: &str) -> Result<()> {
     //    the .conf (pull happens before anything else, fail fast)
     let opts = crate::commands::create::CreateOpts {
         name: Some(tag.to_string()),
+        backend,
         exact_name: true,
         image: Some(recipe.from.clone()),
         os: recipe.os.clone(),

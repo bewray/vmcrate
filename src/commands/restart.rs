@@ -21,9 +21,15 @@ pub fn run_named(ctx: &Ctx, name: &str) -> Result<i32> {
 }
 
 fn run_named_full(ctx: &Ctx, name: &str, gui: bool, headless: bool) -> Result<i32> {
-    let state = crate::api::vm_state(&ctx.cfg, name);
+    let cfg = ctx.config_for_vm(name)?;
+    if ctx.state.conf_value(name, "RUN_NETWORK_POLICY", "")? == "host-mediated-v1" {
+        bail!(
+            "VM '{name}' is managed by the isolated agent runtime; use `vmcrate run resume` instead of ordinary restart"
+        );
+    }
+    let state = crate::api::vm_state(&cfg, name);
     let ps = ps_lines();
-    let current = detect_run_mode(&ctx.cfg, state.as_deref(), &ps, name);
+    let current = detect_run_mode(&cfg, state.as_deref(), &ps, name);
 
     // resolve the target display mode: a flag wins, otherwise keep what runs
     let explicit = gui || headless;

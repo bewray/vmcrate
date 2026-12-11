@@ -167,6 +167,13 @@ fn full_cycle_on_real_tart() {
     // the managed ~/.ssh/config block appeared
     let ssh_config = fs::read_to_string(e2e.root.join("home/.ssh/config")).unwrap();
     assert!(ssh_config.contains(&format!("Host {name}")), "{ssh_config}");
+    let known_hosts = e2e.root.join("home/.vmcrate/ssh_known_hosts");
+    let pinned = Command::new("ssh-keygen")
+        .args(["-F", name, "-f"])
+        .arg(&known_hosts)
+        .output()
+        .expect("ssh-keygen -F");
+    assert!(pinned.status.success(), "the VM host key was pinned");
 
     // 4. keyinstall: the expect password fill against a REAL guest
     let out = e2e.run(&["keyinstall", name], None);
@@ -258,4 +265,10 @@ fn full_cycle_on_real_tart() {
         !ssh_config.contains(&format!("Host {name}")),
         "{ssh_config}"
     );
+    let pinned = Command::new("ssh-keygen")
+        .args(["-F", name, "-f"])
+        .arg(&known_hosts)
+        .output()
+        .expect("ssh-keygen -F after rm");
+    assert!(!pinned.status.success(), "rm removed the VM's host key");
 } // E2e::drop fires here too — the guard re-destroys in case an assert failed

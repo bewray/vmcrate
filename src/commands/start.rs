@@ -24,13 +24,43 @@ pub fn run(ctx: &Ctx, raw_name: &str, gui: bool) -> Result<i32> {
 /// use their own prefix). Same start sequence, no re-normalisation.
 pub fn run_named(ctx: &Ctx, name: &str, gui: bool) -> Result<i32> {
     let name = name.to_string();
-    let cfg = &ctx.cfg;
     let state = &ctx.state;
+    let vm_cfg = ctx.config_for_vm(&name)?;
+    let cfg = &vm_cfg;
+    api::backend_host_supported_for_kind(cfg, cfg.backend)?;
     api::require_backend(cfg)?;
     state.require_vm(&name)?;
 
-    let os = state.conf_value(&name, "OS", "macos")?;
+    // Safe agent runs use an FD-backed host policy network. Ordinary Tart
+    // start selects Tart's default shared NAT network, so fail before any VM
+    // resource or state mutation when the run is marked host-mediated.
+    if state.conf_value(&name, "RUN_NETWORK_POLICY", "")? == "host-mediated-v1" {
+        bail!(
+            "VM '{name}' is managed by the isolated agent runtime; use `vmcrate run resume` instead of ordinary start"
+        );
+    }
+
+    let os = state.conf_value(&name, "OS", &cfg.default_os)?;
+    let guest = crate::platform::validate_guest_os(&os)?;
+    api::guest_supported(cfg, guest)?;
     let rosetta = state.conf_value(&name, "ROSETTA", "no")?;
+    let mounts = state.read_mounts(&name);
+    api::validate_features(cfg, gui, &rosetta, &mounts)?;
+
+    // Do not mutate persistent resources or refreshed mount copies on a
+    // repeated start. Keep the legacy already-running error contract.
+    match api::vm_state_checked_timeout(cfg, &name, api::backend_query_timeout()?)?.as_deref() {
+        Some("running") => {
+            bail!(i18n::t_params("start.already_running", &[("name", &name)]));
+        }
+        Some("stopped") => {}
+        Some(other) => {
+            bail!("cannot start VM '{name}': unexpected backend state '{other}'");
+        }
+        None => {
+            bail!("cannot start VM '{name}': backend status did not include this VM");
+        }
+    }
 
     // in tart 2.x CPU/RAM are set via tart set (persistent), not run flags
     let cpu = state.conf_value(&name, "CPU", "4")?;
@@ -38,7 +68,6 @@ pub fn run_named(ctx: &Ctx, name: &str, gui: bool) -> Result<i32> {
     api::set_resources(cfg, &name, &cpu, &mem)?;
 
     // re-check the security policy of every mount before starting (fail closed)
-    let mounts = state.read_mounts(&name);
     for m in &mounts {
         if m.host.is_empty() {
             continue;
@@ -51,7 +80,10 @@ pub fn run_named(ctx: &Ctx, name: &str, gui: bool) -> Result<i32> {
         if m.host.is_empty() || !m.has_flag("sanitize") {
             continue;
         }
-        ui::info(format!("syncing the sanitized mount '{}'...", m.alias));
+        ui::info(i18n::t_params(
+            "start.syncing_sanitized",
+            &[("alias", m.alias.as_str())],
+        ));
         crate::sanitize::sync_mount(cfg, state, &name, m)?;
     }
 
@@ -64,10 +96,6 @@ pub fn run_named(ctx: &Ctx, name: &str, gui: bool) -> Result<i32> {
         &state.sync_root().join(&name),
     )?;
     args.push(name.clone());
-
-    if api::vm_running(cfg, &name) {
-        bail!(i18n::t_params("start.already_running", &[("name", &name)]));
-    }
 
     ui::info(i18n::t_params(
         "start.starting",
@@ -130,8 +158,15 @@ pub fn run_named(ctx: &Ctx, name: &str, gui: bool) -> Result<i32> {
     }
 
     if !ssh_key_works(state, &name, &ip) {
-        ui::info(format!(
-            "the SSH key is not installed in the guest yet — run: vmcrate keyinstall {name}"
+        ui::info(i18n::t_params(
+            "start.key_not_installed",
+            &[("name", &name)],
+        ));
+    } else if crate::commands::docker::enabled(ctx, &name)
+        && let Err(error) = crate::commands::docker::start_forward(ctx, cfg, &name, &ip)
+    {
+        ui::warn(format!(
+            "host Docker access for '{name}' could not be started: {error:#}"
         ));
     }
     Ok(0)
@@ -141,7 +176,7 @@ pub fn run_named(ctx: &Ctx, name: &str, gui: bool) -> Result<i32> {
 pub fn ssh_key_works(state: &crate::state::State, name: &str, ip: &str) -> bool {
     let user = state.conf_value(name, "SSH_USER", "").unwrap_or_default();
     Command::new("ssh")
-        .args(crate::ssh::ssh_opts(state))
+        .args(crate::ssh::ssh_opts(state, name))
         .arg("-o")
         .arg("BatchMode=yes")
         .arg(format!("{user}@{ip}"))

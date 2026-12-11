@@ -1,0 +1,204 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:f13f648f3dcf38565aed6efb1c193e429c00ce98d065abcc83a202c59ecd9e48",
+  "claims": [
+    {
+      "id": "claim_5f2a12aea5c546e1b6e4d75f29a1d829",
+      "statement": "Compose parses a YAML project into VM specifications, interpolating host-side scalar and list fields before validation; it validates unique VM names, guest OS values, image/build exclusivity, and references in depends_on and links.",
+      "evidence": [
+        {
+          "resource": "repo://src/compose.rs#L1-L20",
+          "version": "repo-lines-v1:sha256:9e4f10b47edf4dab020cd682c1e3753151b19d516564f547f027811e0fc448d3:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM1MjYyNWViZWM4YmZkNjlhMTc5NmZkNDBmMWE4ZWM0OTkzOGJjOGYzZDgxYzQ5MzNmYmJhNmI1NmI1ZTA5ZTYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUwNTkyZWJlN2ZiMjVlZWE4NTBlZTExNDU5MTQ1MDE5ZjZjMjU4YWE2NTQ0MTQxNTdlZmViYWNmY2M0YjU0YTUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk2YmU4OGQxNzIzNWQ5NmU0MmJjOWY3ZDU3NDY2ODcwNTczZmE4NDJmYjQ4ZGY2MmQ2NTE1ZWJiNWQyNjJiODYifQ"
+        },
+        {
+          "resource": "repo://src/compose.rs#L220-L263",
+          "version": "repo-lines-v1:sha256:8803aeb9d65084708c080758ec520876b68491b2b7812675b6762c44d48977eb:eyJzZWxlY3RlZExpbmVDb3VudCI6NDQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk3ZmJlYzY2MmRhM2NlNTM2MDIzZjJkMTU5NjRmN2QyOTRhNzY1MTE1M2Y1M2ZhYTNlNTk1MzZjMmIwYjYxYmMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImIwNjUxNWM0YjczMmY3MzE2N2M0OTMyYzQ4YzBkZTY1NTc3MTA0ZWY4ZjAwMjBkMGUwMDgzYzFlMTNhNzkyZTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI4M2I1MDJkMzlhZDZkODE0ZTQ3MzE4ZGE5MDc1MTQ1OGYxNzVjNmE4ZTEwMWEzNjkzNzk3Y2E3YmM2ZjRiN2IiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImJmNTQzNTM5NDI2NDk3NGFkMWUwMzM4MjBhYThjNjJjYWVlZTAyNjdmODU5OTA0NWEyNmQ5ZTJjZTU5Mzg4MmIifQ"
+        },
+        {
+          "resource": "repo://src/compose.rs#L63-L180",
+          "version": "repo-lines-v1:sha256:4dc64b1ebf10096bf9ba1a98b60d0918ca7cde61beb1a7b82bab5931dbbb6e23:eyJzZWxlY3RlZExpbmVDb3VudCI6MTE4LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJjNWNkZWY4MDg1YWU3NGFiNjM2ZDY0NTlmNWM2ZDVmYmZiMGRiMjY0ZjFiMGQ3NWJhYzUxOWM5YjNmNjcxN2FjIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIzOGM0NDc0OGUzOGUxOGI4YzYzY2EyZTczNjAwMDY3ZmU0ODQ3MGU4OTE2YzViMTU0MGFiNjUwZDZkOWEzMGQ2IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI1NDYzZTI1ODQzNDE1NDk2NGM4ZDA3MTRiYWM4MGQxNDAzMjdiODNmNDA0ZjE1OTJkMmNkZDdiNDQwNDc5NTkwIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_3a17a786aeac4be2a7c934ff3805a885",
+      "statement": "Environment interpolation gives process-shell values precedence over project .env values, supports default and required-variable operators, warns for unset ordinary variables, and keeps Sandboxfile run steps verbatim for guest-shell expansion.",
+      "evidence": [
+        {
+          "resource": "repo://src/buildfile.rs#L42-L49",
+          "version": "repo-lines-v1:sha256:44b221d142ec478c15cae61532c224cf7dcfbeba065a74a8e10bb209c874c7e6:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMGUzZDhkYmRkNGQxNDhmMzgxMDk1MzQwNGIzNzZlNjczNDJiZDE0ODUzODlkMWUwNjVjODVjOTg2MzRhMmY3NyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOGNkY2RiZTg1YTBhOWMxZmJlYThhMTVhNGI0NDI1ZTc5MjNjNGUzMDIzNTY0Njk1N2EwMjA2MDlkMTQ2N2UzOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNTc4MDAzMTk4NTc4N2JhZjZjNDRmNzkwNmM5ZWQzYjZmMWM3OGM5ZjI5N2U1ZWRhOGM4NTlhYjA3YWE2NGI1NCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNGZmMzFmZjc5MmQzNzcyM2VhNDZlYzAzMjQwZmM2N2Q0ZTZlODdlNTA3YTEwMTAwNWMwYTcxYjQxMjhiY2QxZCJ9"
+        },
+        {
+          "resource": "repo://src/envfile.rs#L1-L25",
+          "version": "repo-lines-v1:sha256:afe7d06c7e8603115227f0979fb22828f7c4c90c264a04a9ec05b7fa86223c7f:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUwODZkMjk1YWRjZTE4NTNjOTkxYWNlYWE4NjY2MTg4OGFjN2Q2YTNhMDE1MWRjYjFiMmU1ODk2NWFmZWIwNWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdkMmFjYTBmZWFjYzkzNjg3MTk3YzI3NWQxYTNiNjQ1YWI3MjlkN2FiNjg1MGYzNmQyZWIwNGFhYTg2YmRhN2EiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVjNmIyMzM5MDRmMjM4ZGU0YWFhYjZlYWYzZjg5MTAyNTVkMDExYmNjMjM0MTRhYWIyNTUxYmY1ZDZkNjdkOGUifQ"
+        },
+        {
+          "resource": "repo://src/envfile.rs#L106-L160",
+          "version": "repo-lines-v1:sha256:98f3b3d469c4606d611811a510a704188fa4886a5a5efe87d001e6b344420306:eyJzZWxlY3RlZExpbmVDb3VudCI6NTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjExYWZlYjcxZTAxNTI1OTI1MTM4NDVkN2NkZDI4NDY3NDVlYTQ0NmIzMzA5YTVmZjllMTNjMWM5YzRiZDA4NTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdjYTJmYzI1Nzk5ZTc4NDIzZTM2ODJlMjQ0NjQ0ZmJiMDBkNzM2NjIxNjU0MTRiYzc2MWRmMmNkODhmODllZmQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFiM2IyODlkYWZiMDk0NThmMDg1YjE2NjRlZTg2NGEyZmMzZWVkMzU1ZjM1M2I5MDVjZGEzNzUzMGQwOGE1MmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZiZWEzNDEyNGE3NjYwYjIwYWFiMzIzMWJmZGJjNTU4ODM4YjdkYWFiNGRlNjNkNDA0YzViZjNhMWE4Y2EzMmEifQ"
+        },
+        {
+          "resource": "repo://src/envfile.rs#L35-L87",
+          "version": "repo-lines-v1:sha256:f6e842063136d9029c217dbbc15c0e7044520351bcacfeab6cd934c800b0954b:eyJzZWxlY3RlZExpbmVDb3VudCI6NTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM0MTk1N2E5Yzg2OGJlNzJmMmZjZDdiZGNlNjY0ZjdmOTBkNDA5NjRkYjFmMGYxN2JmMGYzOGZlZThlMjFmN2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUxZTQ5YWI5ODdjYjM2NWM3ZTQ4ODEzNDJmYmFlNGVkODRhZTUyY2VhNWVkNWEyYjgyOWNiNDYzMzhhYTBhMjAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjYzZjVkYjM4ZTM4NWU0OGFkZjY3NzQ5YzM3OGZlYzc4YzQwMmFhYzI1NGRhNDc5NzVmNjdjZTJlMmE1Nzk1YWUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_ada659a6abe94009afc8955dcb5dd6c9",
+      "statement": "Compose selection includes a requested VM's transitive depends_on dependencies, filters profiled VMs unless a matching profile is requested, and topologically groups selected VMs into dependency levels while rejecting cycles.",
+      "evidence": [
+        {
+          "resource": "repo://src/compose.rs#L264-L327",
+          "version": "repo-lines-v1:sha256:e969cbb8bb27e7f600a1c1df2ea1dfc34e6660ba947ed9ce3f46d350146525b3:eyJzZWxlY3RlZExpbmVDb3VudCI6NjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2NzUxZjRlNGIyOTVjZTdlZTM4ZGQ2ZDYwZDYyNDUxZDU4ZDcxY2EyMmUyMDJjM2Y4MGYzMjU3MjdjYWE2YTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI1Y2Y1ZmMyM2YyYTZkMjNjM2VhNTFlNzJmNWU4OTZjNzU1NWZiYWEwNWNkNWIxZWExODJiZjk2MThhOGU4MWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM0MjA5NmE1NTVhZWY0MmQ1YWYzYThiZDU5Y2U1M2NiNzcyZmVlOTBiOGVkNWJhMzhiYTVjNTVjNzJmMWJkZTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ5ZWMzYjNmYzljZWRmMDgyMDRiY2M0YWUwYTVmMTMwYzhkODEzYjgxNTQ0ZWQ0NGVhYWJjYTA4ODEzOTg2MzYifQ"
+        },
+        {
+          "resource": "repo://src/compose.rs#L355-L389",
+          "version": "repo-lines-v1:sha256:fecf43e42d7d8aee381b012695b4144f7bd159de2a8999775f6943c6276df91e:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM1YjAyMGU1NjRkNjFlNmFiN2IyNzQzOGVkMDVmZGIxOWE0ZDc2YzNjMWYyMTg4NGI4ZjY0MmRjZGNiZjkzMTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc3MWMyZGQ2OTA2MDQyZTQ2OTE2ZjhmZTA0ZWUyNTQ4MGJkNDY3ZjlmNWQwMGU4MTdjMDhkNTI5MTgwYzZmNmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRkODhiNTgwZjA2YWU0NzZiMzlmMzAyMTY5NTViYmI1ZTRiZmIzNzJiNTEwOWYxODVkZmM5MDVhMWNjMGMyNjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjUwZTdiZjg2MDU0NmQ3MzA2MjI0MTk0M2M1N2I3MjIwYWQyZWFjMDQ0NjhiMDRmZmQ4MDliN2U1NjNkMDVjN2MifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_e7da3a1836f542d7a3b33f00dc876382",
+      "statement": "Compose up creates missing VMs sequentially, starts each dependency level in parallel, then performs key installation, secret pushes, and optional auto-provisioning before advancing; failures abort by default or are accumulated with keep-going.",
+      "evidence": [
+        {
+          "resource": "repo://src/commands/compose.rs#L177-L217",
+          "version": "repo-lines-v1:sha256:5d2aa74ce1ffad7c4c304baf83683b691dcbe8ac40d51c943f831e0ff8a844fe:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlkOWYxM2EwMTg2ODhiY2NkYzFkN2JhYTM1ZDg0NjY4OWQ3MmU3MGNmZTBkYjQ0Y2I5YjZiNTM1YTA2NzlkYjQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM0Y2QzOGEzYTVlOTBjMTA1YjRmOTZhNDRkNDY0ODk5ODBlZTA0ZDc2MjU1Y2M4ZjNmMWQzNTlkZTllZjI0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjkxZmUxNzZkZjQ2ZTcyZTlkNTE3NzRhNTQ3NzQ3NDkzNmQ1Mzk0ZjlkNTBkMWZiYjc5MmRmOTQ2NzA1NGFjNWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFkOTE2ODBiYjQ3MjUzMDY0YTJkM2JlNjZjNGM4ZWE3Y2U1YTA2YWYxYjlmZjIxYjY1MTNkMjEyYTAxMTFhNmIifQ"
+        },
+        {
+          "resource": "repo://src/commands/compose.rs#L218-L347",
+          "version": "repo-lines-v1:sha256:b2a748bcd978cc035e7c95967c6c82b9aee91c858c4dae4fab2d34c13b90f849:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwMGRhMGIyNDM2OTZkNWYyNTc4MDNmNDYwMGM3MmI2Nzk3ZjhkYTYyMWE3NDVkOGYyOTk3YmRmZDYwYWY1OGNmIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIzZjBkNTA3MjA1NWNjM2VkYmE2YzgxZDY5Y2Y5Nzk3YjE4MmI5N2ZkYzM3ZjcxMDA2NzVkYzY2NjFhNmZjMmI5IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIxMmU5M2YxN2QxNzI5NzU4NzM2YmE5NDJiYTQxZjQyOWMwMmQ3MzVmZmM2YWJiZmUwYTAxZGI2NTQ5NDJlM2I1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJkMGVhZDRhMzFhNzM4NTAwYjQ5NDRkYzEwZWI4OGVlNjc3NDZkYmFiNjhmYzcxZmFiZmYwNzdhYTEwYzgyYjgyIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_9ebed03784204cd688d19727f2e4ad11",
+      "statement": "Compose reuses the single-VM create, start, remote key-installation, secret, provisioning, and lifecycle primitives rather than defining a second VM lifecycle.",
+      "evidence": [
+        {
+          "resource": "repo://src/commands/compose.rs#L1-L7",
+          "version": "repo-lines-v1:sha256:f409a8c6eed946760f9bd45c18fa1701e390f415f0aaf17438a1b898506202cd:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTczN2ZkYjU5ZDA4ODU5YTU5NDk1NTdmZDQwODE3MTUzZGYyZjUyZTJmOGFlYTY0NWY5Y2ZjMGM3ZTI1OWFlYSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZDFkY2Q2ZDEzOGViM2I0OWIwNmMyNmM5ZGRkODVjYWRkYjI4NmVlYWI0YzkwYjViM2ZmMzRiY2FhNGVhMTcxZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjAsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZDMyNTExYWJlZTk4OTJhZTlhM2ZhZGUyMjFlMGE5YTQyMWVmMjVlODYyNmIwMTUzZTEzNDI3Y2Y3YjUwMmY1ZCJ9"
+        },
+        {
+          "resource": "repo://src/commands/compose.rs#L218-L347",
+          "version": "repo-lines-v1:sha256:b2a748bcd978cc035e7c95967c6c82b9aee91c858c4dae4fab2d34c13b90f849:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwMGRhMGIyNDM2OTZkNWYyNTc4MDNmNDYwMGM3MmI2Nzk3ZjhkYTYyMWE3NDVkOGYyOTk3YmRmZDYwYWY1OGNmIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIzZjBkNTA3MjA1NWNjM2VkYmE2YzgxZDY5Y2Y5Nzk3YjE4MmI5N2ZkYzM3ZjcxMDA2NzVkYzY2NjFhNmZjMmI5IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIxMmU5M2YxN2QxNzI5NzU4NzM2YmE5NDJiYTQxZjQyOWMwMmQ3MzVmZmM2YWJiZmUwYTAxZGI2NTQ5NDJlM2I1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJkMGVhZDRhMzFhNzM4NTAwYjQ5NDRkYzEwZWI4OGVlNjc3NDZkYmFiNjhmYzcxZmFiZmYwNzdhYTEwYzgyYjgyIn0"
+        },
+        {
+          "resource": "repo://src/commands/compose.rs#L348-L408",
+          "version": "repo-lines-v1:sha256:049bcba6a1d0a36447db822c48f29ebe3074fc111636441052c8048fe07fdce9:eyJzZWxlY3RlZExpbmVDb3VudCI6NjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE3NjMwMDU5YzhjOTdiZDlhYWVkMDcyZDQzYTFjYTc2NDYwMjE2MGZiYTUwYmY4YzA4ZjVmMjUyNzY1ZDk4NTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjVkMWYxYmZlYzIwNzZjYmVlZDg3YmNlODRiY2ViOWUzOGNlYjFhZTNkYzhkNWYzZjQ1MTlmZTZhYTY5YjFhYjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImJkOTU0NDhmMjFhZjBjZWZhYzhlMDA3MzFiMDdlNDllZDQ1NWU2OGU1ZTdmZmVjNWQ2YTBmZTBjOTY0OTRjM2YifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_c30075980740467da938c725fd83cb11",
+      "statement": "Sandboxfile recipes define a base image, local tag, optional OS, and ordered file or inline guest-shell steps; building clones the base, boots and key-installs the VM, runs the steps through provisioning, and stops the tagged VM as a reusable local image.",
+      "evidence": [
+        {
+          "resource": "repo://src/buildfile.rs#L1-L38",
+          "version": "repo-lines-v1:sha256:ad211ec4551bc4df66dbe40a451db5e5e24cc61084822adedd59c0efcaa512df:eyJzZWxlY3RlZExpbmVDb3VudCI6MzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJhNmNkZjliN2IzNzg0NzU3NmE3NjE4OTVhM2FhM2YxZTBmN2MzMDhiMWZhNDQxNWNkMTQxN2I3NDNjMzAwNGYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBmYTk4ZjQ5YTY2YWRjNTA1NDJjZWU5YmU1MTU1YWIwMGRiYzlmZmI4MDVkOTRjYmJhZTEwOWY4NDYzYTZiNTIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU3ODAwMzE5ODU3ODdiYWY2YzQ0Zjc5MDZjOWVkM2I2ZjFjNzhjOWYyOTdlNWVkYThjODU5YWIwN2FhNjRiNTQifQ"
+        },
+        {
+          "resource": "repo://src/buildfile.rs#L66-L103",
+          "version": "repo-lines-v1:sha256:55f1185cec77161753583baf3b29432ae35b12eeffb68f51196c7619e9d653f7:eyJzZWxlY3RlZExpbmVDb3VudCI6MzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImIyZTBmOTQyMDhkM2RmMDY3YmVmMjI4MDU5ZTI1ZjI5NzdhODAxMmEzMDQ5NTk0NjY5YWY1OGEyOWM4MDljNDkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ3NTczOWUwNDc5MWQ3NmI5NDU3ZDM3MTFjMWZkNmIxYjhmMTcyYmY5Mzg1Y2Y1MTE2NjY0NzgxMGJkODZlODAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZhMTY3YjljYTViYjcyNDYwZWU0ZWQ3NjljNDNkM2Y1OTk2YzcwNTY5NzIxNWQyZTkxZDU5MDVkY2E0NDE3MGQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRmYmE3MTVlYjZmNDRhYWUzNmE1MmNhYmI2N2U2Y2Q5ODBjNDlmZjIyMmY3OGJmMmE3NjNjYzhlZTZiODgyNmYifQ"
+        },
+        {
+          "resource": "repo://src/commands/build.rs#L56-L103",
+          "version": "repo-lines-v1:sha256:808d14f5515f46731204a76426f48cbf3e15bd31b848928d901f8a3ae1a8a904:eyJzZWxlY3RlZExpbmVDb3VudCI6NDgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ4NzliNjNkZWU3OWIwMzNiZjI0OTU2YmQ4ZjI5MDdjOGI3MjIzNDJiOWQwMDg2MGE4ZDllNjAzYzdlNGFjOGEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjYmM2MzY3MDBjN2M0OWI1ZTYzYzIyMmY4ZDNmYTA4ZWQ2MGNjOTYzOWVjZTZmYWJmMGFkNjViZjMxNmQ4MmUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_c562c2d782a147158bbd2c72c1c300c9",
+      "statement": "A compose build entry resolves its recipe relative to the compose file and builds the recipe tag on demand only when that tagged local VM does not already exist; image and build cannot be combined for one VM.",
+      "evidence": [
+        {
+          "resource": "repo://src/commands/compose.rs#L125-L151",
+          "version": "repo-lines-v1:sha256:ae3ff79e18dbaed5426185e6b39cc5aab9662f552e67219412943ac39908838e:eyJzZWxlY3RlZExpbmVDb3VudCI6MjcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAzYWM4MWZmZWRkY2U0YTIyZTc3YjJmZDVhMDYwY2EwMDEzNWUwNDI1OGZjZjljOGQ3ZTc1MTM0NzYxNDUxODciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM3NDc0ZTc0MzMyOGNkZGUzOTA1YTRlNzY0YWJhMjc5YzcyYmI1OTk3YmM2OTE5YzI2YWFmMjg4MDkxZjc3ZjMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc1NmE1MTYwY2RjZjNkMmU2YTU5MTJiMDI4N2U1NWMwZGM2YWNjYjljMzBlM2RmNzljZGYxZTNkYTM1ZDk1ZmEifQ"
+        },
+        {
+          "resource": "repo://src/compose.rs#L241-L249",
+          "version": "repo-lines-v1:sha256:3b0993beac6554a525319e1eb15cc734fc9cfc4573df9186793d1d1eb6176a2a:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYmJjY2ViYjAzNjM1Njg0NTg0ZTM4Y2E0NjNjNTVmY2Y4MTI3ODg0ZjdiZGE0MzQ3NjhjZTQwZjE3YTQ2ZTRiNiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMTE0MTcxMmZiNWZiYzEwYzA3NjVkOWU3YWJiNGU4ZmQ5NjJmYzE5ZTQ2MGIyMTIxZmVkMWQ0NTcyZTJiOWUyNyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZjhmOWEwNzQ3MjhmZTcwMGY4NzQyMGJmNGY3ZThhOWRjYmIzN2ZlNGEyZjVhNmFkNDJhNTVhN2ZiNTU4MGQxYyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYjNlNWUwOGRmMjdjODBmMTIzNDMwZTQxNTA5MGI3ZGYzNGY0MmYxZWE3ZWNhYzZkY2ZkN2RmYmNmYTU1MjU4ZCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_c00ff4119f8c4badaad07ae547c949f4",
+      "statement": "Provisioning hashes each script and uses per-VM slugged marker files containing the SHA-256 and completion time; matching steps are skipped, force reruns them, failures write no marker and stop the run, and output is appended to a per-VM log.",
+      "evidence": [
+        {
+          "resource": "repo://src/provision.rs#L1-L14",
+          "version": "repo-lines-v1:sha256:23b50402720377eaeb96bc4585d1f7851e765db1e47d3361e734d5b332b134a6:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZjMWQzNWUxZDc5Mzk4OTU0NTI4ODQ3OTI1OWFkYWIxNjBhMDg5ZGIwYjYxNDRiOGNlYjM2Yjc5ZWM2ZmM2MGEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjllMTY1MDUyYWM4OWZlNGFjMTJlOTljNTMyNGYwNTY2ZjgxZDAzNmViOTU4ZGI0OGI4ZmMzMGJmNjg3YTM1YmYifQ"
+        },
+        {
+          "resource": "repo://src/provision.rs#L169-L251",
+          "version": "repo-lines-v1:sha256:2ee26c62a7a9efe82bb21b1ecf82a9d676525c9042269e27e8cdff02f4527fd7:eyJzZWxlY3RlZExpbmVDb3VudCI6ODMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI1NTBkMjYxMjY2OTFkZDNhNjg4ZDU5NzkwZWJhZjQzNTBkNjdkZDYyMWMzMDVhMTYzODdkZGM0MWQ2N2U1OGYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgzMTU3NTFlODNhMDUyYTc5ZGZiZDI1ZjJmNWMxN2JmMDYzNWY5ODdkMDM2ZThjMDk3ZTJkZDE0MTg0YzJmNDUifQ"
+        },
+        {
+          "resource": "repo://src/provision.rs#L279-L320",
+          "version": "repo-lines-v1:sha256:97c9ab54ce61bb1c55a0fadc3e560243e99e3d4ab855b225e40981fa598307ec:eyJzZWxlY3RlZExpbmVDb3VudCI6NDIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE3MTI0ZTVjMWFkZjYwZmQ0NmVlY2NlNjA2ZTBhZjUyNTRmMjk2ZDU0Zjc4ZTE5MGEyZjBiMjBlZTk0NTk5NjIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJjZThhMTJmZmNiODJkYTI2MjY4YWFmYTI0YzBjZmI1ZTRlMDQ4N2ZhOTg2NDU2ODhjNGY0MmU2NzM1NWZjMDMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEzNTkxNzM0Y2ExNDhlZWJjOTQ1ZjAwOGFjMThhOWEwYTUxYzFlN2MzZTUzYzIxYWQ0YWVhMDczMTY2NjkwZGMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJiZTE5YTc5MzZkYzNlYzhhOGI5MDNiZDlmODE2ZGM3YTY0YTFjNDc1NGFjOGJlMmU2MjM3ZWIwNTNlMTQyMGYifQ"
+        },
+        {
+          "resource": "repo://src/provision.rs#L65-L117",
+          "version": "repo-lines-v1:sha256:34b2baa091c1f99ffd31a5e716c6ebb02dad783173c9bf508faa5cd6286cab10:eyJzZWxlY3RlZExpbmVDb3VudCI6NTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJiMTkwM2U2OTI0NTMwNjk1NGRiZmZkYzk1NjEwNGExMzk5YjQ3MzVjMTUxMmNlMDZlM2M3NjA5ZjE0NzA3ODgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdmZmRhNThhYjQ3ZTc3NmZkMzM0NzU5MTZjNWJlZWQ3OTBkOTJiYjM0YWNhMGEwZjg1ZDllYjE1MGRjZmY5ODYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdlY2JhMjYxMWRlMmRiYjVlMDUwMjMyOTdlMzA5MmFlMzI4NzI5ZjY4MzE2MTk3ZjdmNTZhYWY1N2UxMDk3MjAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImU5NmY4Y2IwODNmYTgwMGE0ZGNkMjk2OTcyMmQ3YjkyNjg2YWRkOWViZTM2NTU0OTJmYTY3MmIxYTdjZWQyNDIifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_5a67afe1e7ed4b21914a8bc37a1fa603",
+      "statement": "Provision scripts receive VM name, VM IP, and guest secret-directory environment variables without secret values in the SSH preamble, and compose runs declared provision steps only when auto_provision is enabled unless provisioning is suppressed.",
+      "evidence": [
+        {
+          "resource": "repo://src/commands/compose.rs#L350-L390",
+          "version": "repo-lines-v1:sha256:5c6b41414a321c167bc7c54a0058014ec2ee93dc711a3c501ba9e52a31bd82a9:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA0YTMxN2YyYWVkNWMzNGZmZDYzYjgzM2I3NjQ0YzU1YmE4NTc5NmQ4MzA1MDM3ZGUwMjQzMjdiYzNlYzNlODkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQzMThiYjg5YjliN2YwZTA1NTJkZmIyMWQ1NTRlYjE1MmU2ZDQ0Njg0MjdlN2I3ODIyNzlmMzA1NGUxOGU0ZGQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjMzMjVkMzNlZWJmMDg0MDFjNTBhY2E1ZmIyNDkyM2ZjN2I2N2NjNmVhNzU1NGU3ZTVmN2QwYzExZTIyMjJmNWYifQ"
+        },
+        {
+          "resource": "repo://src/provision.rs#L1-L14",
+          "version": "repo-lines-v1:sha256:23b50402720377eaeb96bc4585d1f7851e765db1e47d3361e734d5b332b134a6:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZjMWQzNWUxZDc5Mzk4OTU0NTI4ODQ3OTI1OWFkYWIxNjBhMDg5ZGIwYjYxNDRiOGNlYjM2Yjc5ZWM2ZmM2MGEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjllMTY1MDUyYWM4OWZlNGFjMTJlOTljNTMyNGYwNTY2ZjgxZDAzNmViOTU4ZGI0OGI4ZmMzMGJmNjg3YTM1YmYifQ"
+        },
+        {
+          "resource": "repo://src/provision.rs#L184-L207",
+          "version": "repo-lines-v1:sha256:8ef3b573cc45faf78a4a7c09efb3867c519ab3a71f2e69bdb8189fee028a94f6:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY5ZGU4NTI0NmI5N2M4MGVjN2NkMWYzOTI3ODg3M2ZhM2U3OGM5MTcxYzM1MDk3ZWZkY2E4NDcwZWQyOTYwNGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjU2M2Y5NzA2YWE0NTA2ZDcyNGFiNDI2OTAyNmYwMDE0YmNiNDgzZWQzOTViYmM2YjU5NzAxYTY3ZGJlYjFhNmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVlOWU3NmFiOTFmODI2NDhlYzI0ZmYzMmNlNzZiYmFhM2EwMDkzZDA0MzdlYTdiNjllYzU3MGQ4ZWZkZjIxYmYifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_25d13e74ee1a4377943d24c8601a6378",
+      "statement": "Compose links are made bidirectional in the peer map and synchronize managed /etc/hosts blocks containing peer IPs and full and short aliases; down peers or guests are skipped and compose exposes status and sync operations.",
+      "evidence": [
+        {
+          "resource": "repo://src/commands/compose.rs#L511-L526",
+          "version": "repo-lines-v1:sha256:247a29aeca6f3d68f707aa0339c0fe0463fee0585d984519acf74f967c91bb0d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE5YWJhMDBlMjgyNjJmNTVhY2ZkZDJhOTFiM2VlODZjMjQyZjMzMDQ4MzY3MGRiY2Q0N2NmOWY3ZjRlNDk3MDAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkyYjVlZGY1OTQ5Y2ZlYTY3ODIyY2Y2OTExMzIzNjNkNjhkNmYxZTE2OWY1ZTBkNGY3YzE0ZTVmYTFlNmQ0ZTUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjczMDkxMTBjYzA0OTRkOTM1MWQ5ZDMzMWUwYTE0ZmU3ZWVlOTA0MDZkZmI3M2UyMzI0NTMxOWFhOGU5YTA5ZTAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg4YjM5ZDQwMmI1ODQ0ZTJmNDc3ZWE0NmY0NjljN2ZlMTM3ZDQ0NjYzMjliNWU3ZDI4MDIzOTc1MTJhZmNlNGIifQ"
+        },
+        {
+          "resource": "repo://src/net.rs#L1-L14",
+          "version": "repo-lines-v1:sha256:f5c963cda52faeaab2eca7af9405324928cca61b94da42eac4cf7a0f591720f7:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYyNzYwZjMyN2MwMzRiNzJlZDM1YmM2ZmQ5NTQwYjk4NDU4NGQxN2NkODdlN2NhZTE4OWJmZDcwMzk4YzMxMWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI5NWI3Mjk2OTQyYzA4Y2JhZWYxNGIwODVjNmZmNmM1MzkwZTY3Y2FmMTdmODVjNGRkNjlmNTE3YzlmMmRjYWYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjllMTY1MDUyYWM4OWZlNGFjMTJlOTljNTMyNGYwNTY2ZjgxZDAzNmViOTU4ZGI0OGI4ZmMzMGJmNjg3YTM1YmYifQ"
+        },
+        {
+          "resource": "repo://src/net.rs#L207-L278",
+          "version": "repo-lines-v1:sha256:2a904e666cae32d2f1cfe16e2673d757cc1beea335b3e87ac4e24818cb2d0905:eyJzZWxlY3RlZExpbmVDb3VudCI6NzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM3YTZiYmQ3ZmZkNmIzODBhYzkwNDI5NmViYzYyNzg1ZjY2M2RkNGZhNzZiNTBhNDY2NjNlYzFhYzY3N2NhMDgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY1NDRiYmE3Yzk2MmYyYjg4MDE2ODFkNWNkMGVjZTBiMTMwZjI3ZjJiMmRhM2VlN2M0MTI4NmM2OTA4ZTkwMDMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjAwNGRjNTJhZTA0NWM4MjZjNWI2ZWUzZGRhZWU2MjU4OGMxNjllOWZmZTg5YmE3NGNiNTg4MDM2NWE4MjgyMDgifQ"
+        },
+        {
+          "resource": "repo://src/net.rs#L36-L89",
+          "version": "repo-lines-v1:sha256:13808ae6a26d061b8324b9f37719d0573e6d40f60a92f09152194b0db14fb189:eyJzZWxlY3RlZExpbmVDb3VudCI6NTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE5OThjMTczMDJmNmUyYjVjNDVmODgwYzU4YjgxMjg4OTE1ZTJiMzg1ZTk5MzIyMWMwODZkZTlkYjYxNDM1MmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE2MWE0MmE4OTAzOWJmYWVjZWZmYTkyZDUzMmZiOGVhM2FhOWUzZTRjNThiNjJmOWQxMTU4MjFhN2FmZGFjMDMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImVmMDQyNWFhMjliMGRkZGVlMWY4NDc5ZWM5OWVlMzM5ZTllYjUyOWNiODAzOGMzMzgzM2JkZTZmNzVlM2QyYmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ5MTQzOGI0YWY5MDUwZjk1ODM5NGJkM2YwMDVhMDAxZTFjOTk4MDU3MGNiY2MzYjc5Mjk4MDM2MzVhNjUxMTMifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_6e559a867d604baba6bf6815839e9583",
+      "statement": "VM trust pairing is separate from name resolution: it generates or reuses a host-side Ed25519 keypair, authorizes the public key on the destination, optionally pushes the private key into the source with --push-key, and requires both VMs to be running.",
+      "evidence": [
+        {
+          "resource": "repo://src/commands/net.rs#L1-L21",
+          "version": "repo-lines-v1:sha256:6cc5f43367ab0e4098d0c2c01b4129d447ad778dcf92503dd37ce6e6d2b820da:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjljYzk3YWE1MzE2MThjMTAwNWM0M2VkZTE0YWFlMTdmNzgzNzJhN2EwYTNhNjA4ZDY2MGIwNjM4NDE3Y2M2YzEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://src/net.rs#L282-L330",
+          "version": "repo-lines-v1:sha256:2fcab86ffa0c0a01eaad8dca83bc9fd99e6970f4386e240b246eb5abcb2c4a5e:eyJzZWxlY3RlZExpbmVDb3VudCI6NDksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ2NWQ5ZDgxMTEwNzdjM2UzMjVjNzc2NzU1ZTNhZWE1YzlkNmE3ZTI3NmYyOGYzZDNiYjk2MDNlZDg5ZGJjZDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgzNTZjMWU5OWQ0NzEyNjEzN2JhYmI1OTZhNzRkOWJmZmE1MTRkMjRiMGUxMThmMTlhY2VhYTA0ZDVkMjRlYTUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjAwNGRjNTJhZTA0NWM4MjZjNWI2ZWUzZGRhZWU2MjU4OGMxNjllOWZmZTg5YmE3NGNiNTg4MDM2NWE4MjgyMDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImYzMWI1NTNjYTM5N2UwNDUxYWU2ODQ0ZTYyNzk1ZGU3ZGI2ZTgzMzY1MGZkNGZkM2JhNDM2ZWUwZTg0ODUyOWUifQ"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-09T21:54:14.418Z"
+  }
+}

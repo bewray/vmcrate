@@ -93,6 +93,11 @@ impl State {
         self.dir.join("logs")
     }
 
+    /// Directory for persistent advisory operation-lock files.
+    pub fn operation_lock_dir(&self) -> PathBuf {
+        self.dir.join("locks")
+    }
+
     pub fn log_file(&self, name: &str) -> PathBuf {
         self.log_dir().join(format!("{name}.log"))
     }
@@ -103,6 +108,12 @@ impl State {
 
     pub fn ssh_pub_key(&self) -> PathBuf {
         self.dir.join("id_ed25519_sandbox.pub")
+    }
+
+    /// Host keys learned for vmcrate guests. `HostKeyAlias` scopes each entry
+    /// by VM name so DHCP address reuse cannot transfer trust between VMs.
+    pub fn ssh_known_hosts(&self) -> PathBuf {
+        self.dir.join("ssh_known_hosts")
     }
 
     /// Root of the sanitized mount copies: $STATE_DIR/sync.

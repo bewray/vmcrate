@@ -415,6 +415,62 @@ fn create_disk_option_and_default() {
 }
 
 #[test]
+fn create_resource_flags_override_global_defaults() {
+    let env = setup("resourceflags");
+    let create = env.run(
+        &[
+            "create",
+            env.vm.as_str(),
+            "--cpu",
+            "8",
+            "--memory",
+            "8192",
+            "--disk",
+            "120",
+        ],
+        &[
+            ("VMCRATE_DEFAULT_CPU", "2"),
+            ("VMCRATE_DEFAULT_MEMORY_MB", "2048"),
+            ("VMCRATE_DEFAULT_DISK_GB", "80"),
+        ],
+    );
+    assert_success(&create, "create with resource flag overrides");
+    let conf = fs::read_to_string(env.state_dir().join(format!("{}.conf", env.vm))).unwrap();
+    assert!(conf.contains("CPU=8\n"), "{conf}");
+    assert!(conf.contains("MEMORY_MB=8192\n"), "{conf}");
+    assert!(conf.contains("DISK_GB=120\n"), "{conf}");
+
+    let start = env.run(&["start", env.vm.as_str()], &[]);
+    assert_success(&start, "start with configured resources");
+    assert!(
+        env.calls_log()
+            .contains(&format!("set {} --cpu 8 --memory 8192", env.vm)),
+        "{}",
+        env.calls_log()
+    );
+    env.kill_runners();
+}
+
+#[test]
+fn create_rejects_invalid_resources_before_cloning() {
+    let env = setup("badresources");
+    for (name, flag, value) in [
+        ("bad-cpu", "--cpu", "0"),
+        ("bad-memory", "--memory", "4G"),
+        ("bad-disk", "--disk", "0"),
+    ] {
+        let out = env.run(&["create", name, flag, value], &[]);
+        assert_fail(&out, "create with an invalid resource value");
+    }
+    assert!(
+        !env.calls_log().contains("clone "),
+        "invalid resource values must be rejected before cloning: {}",
+        env.calls_log()
+    );
+    env.kill_runners();
+}
+
+#[test]
 fn create_rosetta_linux_only() {
     let env = setup("rosetta");
     let create = env.run(
@@ -586,6 +642,19 @@ fn init_creates_ssh_key_and_is_idempotent() {
 }
 
 #[test]
+fn init_backend_selection_persists_to_config_file() {
+    let env = setup("init-backend");
+    let out = env.run(
+        &["init", "--backend", "microvm"],
+        &[("VMCRATE_VETU_BIN", env.vetu_shim.to_str().unwrap())],
+    );
+    assert_success(&out, "init with microvm backend");
+    assert!(out_str(&out).contains("vetu 0.3-fake"), "{}", out_str(&out));
+    let config = fs::read_to_string(env.tmp.join("home/.config/vmcrate/config.toml")).unwrap();
+    assert!(config.contains("backend = \"vetu\""), "{config}");
+}
+
+#[test]
 fn keyinstall_uses_expect_and_reports_result() {
     let env = setup("keyinstall");
     env.run(&["create", env.vm.as_str()], &[]);
@@ -630,7 +699,7 @@ fn ssh_and_exec_pass_user_ip_and_command() {
     let log = fs::read_to_string(env.tmp.join("fake/ssh.log")).unwrap();
     assert!(log.contains("BatchMode=yes"), "{log}");
     assert!(log.contains("admin@192.168.64.2"), "{log}");
-    assert!(log.contains("uname -m"), "{log}");
+    assert!(log.contains("'uname' '-m'"), "{log}");
 
     // interactive ssh has no BatchMode
     let ssh = env.run(&["ssh", env.vm.as_str()], &[("FAKE_SSH_EXIT", "0")]);
@@ -701,13 +770,15 @@ fn config_toml_layer_applies() {
     fs::create_dir_all(&cfg_dir).unwrap();
     fs::write(
         cfg_dir.join("config.toml"),
-        "default_disk_gb = 77\nssh_config_sync = false\n",
+        "default_cpu = 6\ndefault_memory_mb = 8192\ndefault_disk_gb = 77\nssh_config_sync = false\n",
     )
     .unwrap();
 
     let create = env.run(&["create", env.vm.as_str()], &[]);
     assert_success(&create, "create with a TOML config");
     let conf = fs::read_to_string(env.state_dir().join(format!("{}.conf", env.vm))).unwrap();
+    assert!(conf.contains("CPU=6\n"), "{conf}");
+    assert!(conf.contains("MEMORY_MB=8192\n"), "{conf}");
     assert!(conf.contains("DISK_GB=77"), "{conf}");
     assert!(
         env.calls_log()
@@ -719,6 +790,12 @@ fn config_toml_layer_applies() {
     // ssh_config_sync = false → ~/.ssh/config must not be created
     let started = env.run(&["start", env.vm.as_str()], &[]);
     assert_success(&started, "start");
+    assert!(
+        env.calls_log()
+            .contains(&format!("set {} --cpu 6 --memory 8192", env.vm)),
+        "{}",
+        env.calls_log()
+    );
     assert!(
         !env.tmp.join("home/.ssh/config").exists(),
         "~/.ssh/config must not be created"
@@ -896,6 +973,26 @@ fn os_list_reports_the_catalog() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("ubuntu"), "{stdout}");
     assert!(stdout.contains("reserved"), "{stdout}");
+
+    let vetu = env.run(
+        &["os", "list"],
+        &[
+            ("VMCRATE_BACKEND", "vetu"),
+            ("VMCRATE_VETU_BIN", env.vetu_shim.to_str().unwrap()),
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&vetu.stdout);
+    assert!(stdout.contains("backend: vetu"), "{stdout}");
+    assert!(stdout.contains("unsupported by vetu"), "{stdout}");
+    assert!(stdout.contains("linux"), "{stdout}");
+    let linux = stdout
+        .lines()
+        .find(|line| line.starts_with("linux "))
+        .unwrap_or_else(|| panic!("Linux guest row missing: {stdout}"));
+    let columns: Vec<_> = linux.split_whitespace().collect();
+    assert_eq!(columns[2], "no", "Rosetta column: {linux}");
+    assert_eq!(columns[3], "yes", "default column: {linux}");
+    assert_eq!(columns[4], "supported", "status column: {linux}");
 }
 
 #[test]
@@ -913,10 +1010,36 @@ fn info_shows_the_vm_facts() {
     assert!(stdout.contains("ip:      192.168.64.2"), "{stdout}");
     assert!(stdout.contains("mounts:  none"), "{stdout}");
     assert!(stdout.contains("secrets: 0"), "{stdout}");
+    assert!(stdout.contains("docker:  disabled"), "{stdout}");
 
     // the facts of a missing VM fail with the canonical error
     let missing = env.run(&["info", "ghost-vm"], &[]);
     assert_fail(&missing, "info of a missing VM");
+}
+
+#[test]
+fn host_docker_access_is_disabled_by_default_and_rejects_macos_guests() {
+    let env = setup("docker-access");
+    let created = env.run(&["create", env.vm.as_str()], &[]);
+    assert_success(&created, "create default macOS guest");
+    let conf = fs::read_to_string(env.state_dir().join(format!("{}.conf", env.vm))).unwrap();
+    assert!(
+        !conf.contains("DOCKER_ACCESS="),
+        "Docker must be off by default: {conf}"
+    );
+
+    let enable = env.run(&["docker", "enable", env.vm.as_str()], &[]);
+    assert_fail(&enable, "enable host Docker access for macOS guest");
+    assert!(
+        String::from_utf8_lossy(&enable.stderr).contains("requires a Linux guest"),
+        "{}",
+        out_str(&enable)
+    );
+    let conf = fs::read_to_string(env.state_dir().join(format!("{}.conf", env.vm))).unwrap();
+    assert!(
+        !conf.contains("DOCKER_ACCESS="),
+        "failed opt-in must not persist: {conf}"
+    );
 }
 
 #[test]
@@ -937,17 +1060,15 @@ fn cp_copies_host_to_guest_and_back() {
     );
     assert_success(&out, "cp host → guest");
     let log = env.scp_log();
-    assert!(
-        log.contains(&format!("{}:/tmp/pushed.txt", env.vm)),
-        "{log}"
-    );
+    assert!(log.contains("admin@192.168.64.2:/tmp/pushed.txt"), "{log}");
 
     let out = env.run(
         &["cp", &format!("{}:/tmp/out.txt", env.vm), "/dev/null"],
         &[],
     );
     assert_success(&out, "cp guest → host");
-    assert!(env.scp_log().contains("/tmp/out.txt"), "{}", env.scp_log());
+    let log = env.scp_log();
+    assert!(log.contains("admin@192.168.64.2:/tmp/out.txt"), "{log}");
 
     // docker syntax rules: exactly one side must name the VM
     let bad = env.run(&["cp", "/a", "/b"], &[]);
@@ -1223,6 +1344,55 @@ fn compose_up_ps_down_full_cycle() {
     assert!(!names.contains("cmp-web"), "{names}");
     assert!(!names.contains("cmp-db"), "{names}");
     env.kill_runners();
+}
+
+#[test]
+fn compose_config_preserves_per_service_backend_choices_and_up_preflights_host() {
+    let env = setup("compose-mixed-backends");
+    let compose_file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(
+        &compose_file,
+        "vm:\n  - name: tart-svc\n  - name: vetu-svc\n    backend: vetu\n",
+    )
+    .unwrap();
+    let f = compose_file.to_str().unwrap().to_string();
+    let vars = [("VMCRATE_VETU_BIN", env.vetu_shim.to_str().unwrap())];
+    let config = env.run(&["compose", "-f", &f, "config"], &vars);
+    assert_success(&config, "compose config with per-service backend");
+    let stdout = String::from_utf8_lossy(&config.stdout);
+    assert!(stdout.contains("backend: tart"), "{stdout}");
+    assert!(stdout.contains("backend: vetu"), "{stdout}");
+    assert!(stdout.contains("os: macos"), "{stdout}");
+    assert!(stdout.contains("os: linux"), "{stdout}");
+
+    let init = env.run(&["init"], &vars);
+    assert_success(&init, "init before mixed-backend compose up");
+    let up = env.run(&["compose", "-f", &f, "up"], &vars);
+    if cfg!(target_os = "macos") {
+        assert_fail(&up, "Vetu is not available on a macOS host");
+        assert!(out_str(&up).contains("backend 'vetu' requires a Linux host"));
+        assert!(!env.calls_log().contains("clone"), "{}", env.calls_log());
+    } else {
+        assert_success(&up, "mixed-backend compose up with Tart and Vetu shims");
+        let tart_conf = fs::read_to_string(env.state_dir().join("sandbox-tart-svc.conf")).unwrap();
+        let vetu_conf = fs::read_to_string(env.state_dir().join("sandbox-vetu-svc.conf")).unwrap();
+        assert!(tart_conf.contains("BACKEND=tart"), "{tart_conf}");
+        assert!(vetu_conf.contains("BACKEND=vetu"), "{vetu_conf}");
+    }
+}
+
+#[test]
+fn compose_rejects_links_across_backends_before_creation() {
+    let env = setup("compose-cross-backend-link");
+    let compose_file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(&compose_file, "vm:\n  - name: tart-a\n    links: [vetu-b]\n  - name: vetu-b\n    backend: vetu\n    os: linux\n").unwrap();
+    let result = env.run(
+        &["compose", "-f", compose_file.to_str().unwrap(), "up"],
+        &[],
+    );
+    assert_fail(&result, "compose link between backends");
+    assert!(out_str(&result).contains("requires both services to use Tart"));
+    assert!(!env.calls_log().contains("clone"), "{}", env.calls_log());
 }
 
 #[test]
@@ -1543,7 +1713,7 @@ fn compose_profiles_vm_select_exec_logs_and_pull() {
     );
     assert_success(&out, "compose exec");
     let ssh_log = fs::read_to_string(env.tmp.join("fake").join("ssh.log")).unwrap();
-    assert!(ssh_log.contains("uname -m"), "{ssh_log}");
+    assert!(ssh_log.contains("'uname' '-m'"), "{ssh_log}");
 
     // logs shows the tail of the tart run log
     fs::write(
@@ -2366,6 +2536,7 @@ fn compose_restart_bring_every_vm_back() {
     env.kill_runners();
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn vetu_backend_full_lifecycle() {
     let env = setup("vetu");
@@ -2409,8 +2580,7 @@ fn vetu_backend_full_lifecycle() {
         out_str(&macos)
     );
 
-    // mounts: the RECORD is allowed at create, the refusal happens at start
-    // where the run arguments are assembled
+    // unsupported mount settings fail before the backend is mutated
     let dir = env.project("proj", &[]);
     let mounted_name = "v-m".to_string();
     let created = env.run(
@@ -2426,13 +2596,46 @@ fn vetu_backend_full_lifecycle() {
         ],
         &vetu,
     );
-    assert_success(&created, "vetu create records the mount");
-    let started_mounted = env.run(&["start", mounted_name.as_str()], &vetu);
-    assert_fail(&started_mounted, "vetu refuses host mounts at start");
+    assert_fail(&created, "vetu rejects mounts at create");
     assert!(
-        out_str(&started_mounted).contains("does not support host directory mounts"),
+        out_str(&created).contains("does not support host directory mounts"),
         "{}",
-        out_str(&started_mounted)
+        out_str(&created)
+    );
+    assert!(
+        !env.calls_log().contains(&format!(
+            "clone ghcr.io/cirruslabs/ubuntu:latest {mounted_name}"
+        )),
+        "unsupported create must not clone a VM: {}",
+        env.calls_log()
+    );
+
+    let rosetta = env.run(
+        &["create", "v-rosetta", "--os", "linux", "--rosetta"],
+        &vetu,
+    );
+    assert_fail(&rosetta, "vetu rejects Rosetta before clone");
+    assert!(out_str(&rosetta).contains("does not support Rosetta"));
+    assert!(
+        !env.calls_log()
+            .contains("clone ghcr.io/cirruslabs/ubuntu:latest v-rosetta")
+    );
+
+    let compose_file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(
+        &compose_file,
+        "vm:\n  - name: peer-a\n    links: [peer-b]\n  - name: peer-b\n",
+    )
+    .unwrap();
+    let compose = env.run(
+        &["compose", "-f", compose_file.to_str().unwrap(), "up"],
+        &vetu,
+    );
+    assert_fail(&compose, "vetu compose rejects managed guest networking");
+    assert!(out_str(&compose).contains("requires both services to use Tart"));
+    assert!(
+        !env.calls_log()
+            .contains("clone ghcr.io/cirruslabs/ubuntu:latest sandbox-peer-a")
     );
 
     // start: `vetu run` carries no flags, the cmdline is `vetu run <name>`
@@ -2474,6 +2677,51 @@ fn vetu_backend_full_lifecycle() {
     env.kill_runners();
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn create_backend_is_persisted_and_routes_later_commands() {
+    let env = setup("per-vm-backend");
+    let created = env.run(
+        &["create", "micro", "--backend", "microvm"],
+        &[("VMCRATE_VETU_BIN", env.vetu_shim.to_str().unwrap())],
+    );
+    assert_success(&created, "create with microvm backend");
+    let conf = fs::read_to_string(env.state_dir().join("sandbox-micro.conf")).unwrap();
+    assert!(conf.contains("BACKEND=vetu\n"), "{conf}");
+
+    let cross_backend = env.run(
+        &["create", "tart-clone", "--image", "sandbox-micro"],
+        &[("VMCRATE_VETU_BIN", env.vetu_shim.to_str().unwrap())],
+    );
+    assert_fail(&cross_backend, "cross-backend local image clone");
+    assert!(out_str(&cross_backend).contains("cross-backend cloning is unsupported"));
+
+    // The process-wide config remains Tart; the per-VM metadata selects Vetu.
+    let started = env.run(
+        &["start", "micro"],
+        &[("VMCRATE_VETU_BIN", env.vetu_shim.to_str().unwrap())],
+    );
+    assert_success(&started, "start persisted Vetu VM");
+    assert!(
+        out_str(&started).contains("vetu run"),
+        "{}",
+        out_str(&started)
+    );
+    let stopped = env.run(
+        &["stop", "micro"],
+        &[("VMCRATE_VETU_BIN", env.vetu_shim.to_str().unwrap())],
+    );
+    assert_success(&stopped, "stop persisted Vetu VM");
+    let removed = env.run(
+        &["rm", "micro", "-f"],
+        &[("VMCRATE_VETU_BIN", env.vetu_shim.to_str().unwrap())],
+    );
+    assert_success(&removed, "remove persisted Vetu VM");
+    assert!(!env.state_dir().join("sandbox-micro.conf").exists());
+    env.kill_runners();
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn vetu_restart_gui_is_refused() {
     let env = setup("vetugui");
@@ -2609,6 +2857,21 @@ fn rm_warns_when_the_vm_is_a_base_image() {
     assert!(err.contains("sandbox-child"), "{err}");
     assert!(err.contains("base image"), "{err}");
     env.kill_runners();
+}
+
+#[test]
+fn failed_vm_delete_keeps_metadata_and_pinned_host_key() {
+    let env = setup("rm-delete-failure");
+    let create = env.run(&["create", env.vm.as_str()], &[]);
+    assert_success(&create, "create VM for failed delete");
+    let known_hosts = env.state_dir().join("ssh_known_hosts");
+    let pin = format!("{} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKey\n", env.vm);
+    fs::write(&known_hosts, &pin).unwrap();
+
+    let removed = env.run(&["rm", env.vm.as_str(), "-f"], &[("FAKE_DELETE_FAIL", "1")]);
+    assert_fail(&removed, "remove when backend delete fails");
+    assert!(env.state_dir().join(format!("{}.conf", env.vm)).is_file());
+    assert_eq!(fs::read_to_string(known_hosts).unwrap(), pin);
 }
 
 /// The provider configuration every oauth test needs (endpoints are fake —

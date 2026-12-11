@@ -49,6 +49,15 @@ pub struct TokenSet {
     pub expires_at: i64,
 }
 
+/// A token plus the host-side generation used to reject stale refreshes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenSnapshot {
+    pub token: TokenSet,
+    pub authorization_id: String,
+    pub revision: u64,
+    pub refresh_claim: Option<String>,
+}
+
 /// Provider names become file names under `$STATE_DIR/oauth/<vm>/` — the same
 /// whitelist as VM names.
 pub fn check_provider_name(name: &str) -> Result<()> {
@@ -119,80 +128,19 @@ pub fn pkce_pair() -> Result<(String, String)> {
 /// standard escapes; nested objects/arrays are out of scope on purpose —
 /// token-endpoint responses are flat.
 pub fn json_str_field(src: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\"");
-    let mut rest = src;
-    loop {
-        let pos = rest.find(&needle)?;
-        let after = rest[pos + needle.len()..].trim_start();
-        let after = after.strip_prefix(':')?.trim_start();
-        if let Some(v) = after.strip_prefix('"') {
-            return Some(json_unescape(take_string(v)));
-        }
-        // the same key text re-appeared with a non-string value — keep scanning
-        rest = after;
-    }
-}
-
-/// Scan a JSON string literal starting at `src` (after the opening quote) and
-/// return its raw contents up to the closing unescaped quote.
-fn take_string(src: &str) -> &str {
-    let mut esc = false;
-    for (i, c) in src.char_indices() {
-        if esc {
-            esc = false;
-            continue;
-        }
-        match c {
-            '\\' => esc = true,
-            '"' => return &src[..i],
-            _ => {}
-        }
-    }
-    src
-}
-
-fn json_unescape(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut it = raw.chars();
-    while let Some(c) = it.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match it.next() {
-            Some('n') => out.push('\n'),
-            Some('r') => out.push('\r'),
-            Some('t') => out.push('\t'),
-            Some('b') => out.push('\u{8}'),
-            Some('f') => out.push('\u{c}'),
-            Some('/') => out.push('/'),
-            Some('"') => out.push('"'),
-            Some('\\') => out.push('\\'),
-            Some('u') => {
-                let hex: String = it.by_ref().take(4).collect();
-                if let Ok(cp) = u32::from_str_radix(&hex, 16)
-                    && let Some(ch) = char::from_u32(cp)
-                {
-                    out.push(ch);
-                }
-            }
-            Some(other) => out.push(other),
-            None => break,
-        }
-    }
-    out
+    serde_json::from_str::<serde_json::Value>(src)
+        .ok()?
+        .get(key)?
+        .as_str()
+        .map(str::to_string)
 }
 
 /// Extract a top-level number field (`expires_in`).
 pub fn json_num_field(src: &str, key: &str) -> Option<i64> {
-    let needle = format!("\"{key}\"");
-    let pos = src.find(&needle)?;
-    let after = src[pos + needle.len()..].trim_start();
-    let after = after.strip_prefix(':')?.trim_start();
-    let end = after
-        .find(|c: char| !c.is_ascii_digit() && c != '-')
-        .unwrap_or(after.len());
-    after[..end].parse().ok()
+    serde_json::from_str::<serde_json::Value>(src)
+        .ok()?
+        .get(key)?
+        .as_i64()
 }
 
 /// JSON string escaping for the token file we write ourselves.
@@ -265,28 +213,208 @@ impl TokenSet {
     }
 }
 
-/// The stored authorization for one VM/provider, if any.
-pub fn load(state: &State, vm: &str, provider: &str) -> Result<Option<TokenSet>> {
+fn read_snapshot(state: &State, vm: &str, provider: &str) -> Result<Option<TokenSnapshot>> {
     let f = state.oauth_file(vm, provider);
     if !f.is_file() {
         return Ok(None);
     }
     let src =
         std::fs::read_to_string(&f).with_context(|| format!("cannot read {}", f.display()))?;
-    Ok(Some(TokenSet::from_json(&src)?))
+    let token = TokenSet::from_json(&src)?;
+    let authorization_id = json_str_field(&src, "_vmcrate_authorization_id");
+    let version = json_num_field(&src, "_vmcrate_store_version");
+    let revision = json_num_field(&src, "_vmcrate_revision");
+    match (version, authorization_id, revision) {
+        (None, None, None) => Ok(Some(TokenSnapshot {
+            token,
+            authorization_id: String::new(),
+            revision: 0,
+            refresh_claim: None,
+        })),
+        (Some(1), Some(id), Some(rev)) if !id.is_empty() && rev >= 0 => Ok(Some(TokenSnapshot {
+            token,
+            authorization_id: id,
+            revision: rev as u64,
+            refresh_claim: json_str_field(&src, "_vmcrate_refresh_claim"),
+        })),
+        _ => bail!("corrupt OAuth token file: unsupported or invalid vmcrate generation metadata"),
+    }
 }
 
-/// Persist the authorization (0o600, atomic; the directory is created 0o700).
-pub fn save(state: &State, vm: &str, provider: &str, ts: &TokenSet) -> Result<()> {
+fn encode_snapshot(snapshot: &TokenSnapshot) -> String {
+    let json = snapshot.token.to_json();
+    format!(
+        "{},\"_vmcrate_store_version\":1,\"_vmcrate_authorization_id\":\"{}\",\"_vmcrate_revision\":{}{}",
+        &json[..json.len() - 1],
+        escape_json_string(&snapshot.authorization_id),
+        snapshot.revision,
+        snapshot
+            .refresh_claim
+            .as_ref()
+            .map(|claim| format!(
+                ",\"_vmcrate_refresh_claim\":\"{}\"",
+                escape_json_string(claim)
+            ))
+            .unwrap_or_default()
+            + "}"
+    )
+}
+
+fn new_authorization_id() -> Result<String> {
+    Ok(random_bytes(16)?
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+/// The stored authorization for one VM/provider, if any.
+pub fn load(state: &State, vm: &str, provider: &str) -> Result<Option<TokenSet>> {
+    let _lock = crate::store_lock::StoreLock::oauth(state, vm, provider)?;
+    Ok(read_snapshot(state, vm, provider)?.map(|snapshot| snapshot.token))
+}
+
+/// Read and upgrade a legacy file to an authorization/revision envelope.
+/// The lock is released when the returned snapshot is dropped.
+pub fn snapshot(state: &State, vm: &str, provider: &str) -> Result<Option<TokenSnapshot>> {
+    let _lock = crate::store_lock::StoreLock::oauth(state, vm, provider)?;
+    let Some(mut snapshot) = read_snapshot(state, vm, provider)? else {
+        return Ok(None);
+    };
+    if snapshot.authorization_id.is_empty() {
+        snapshot.authorization_id = new_authorization_id()?;
+        write_snapshot(state, vm, provider, &snapshot)?;
+    }
+    Ok(Some(snapshot))
+}
+
+/// Persist a single-owner claim before making the provider refresh request.
+/// Claims have no automatic expiry because a takeover cannot fence a paused
+/// HTTP request at the provider.
+pub fn claim_refresh(
+    state: &State,
+    vm: &str,
+    provider: &str,
+    expected: &TokenSnapshot,
+) -> Result<TokenSnapshot> {
+    let _lock = crate::store_lock::StoreLock::oauth(state, vm, provider)?;
+    let Some(mut current) = read_snapshot(state, vm, provider)? else {
+        bail!("OAuth authorization changed while refreshing; run login again");
+    };
+    if current.authorization_id != expected.authorization_id
+        || current.revision != expected.revision
+    {
+        bail!("OAuth authorization changed while refreshing; reload and retry");
+    }
+    if current.refresh_claim.is_some() {
+        bail!(
+            "another refresh is in progress or was interrupted; run logout and login again to recover"
+        );
+    }
+    current.refresh_claim = Some(new_authorization_id()?);
+    write_snapshot(state, vm, provider, &current)?;
+    Ok(current)
+}
+
+/// Commit the response only while the exact persistent refresh claim remains.
+pub fn complete_refresh(
+    state: &State,
+    vm: &str,
+    provider: &str,
+    claim: &TokenSnapshot,
+    token: &TokenSet,
+) -> Result<TokenSnapshot> {
+    let _lock = crate::store_lock::StoreLock::oauth(state, vm, provider)?;
+    let Some(current) = read_snapshot(state, vm, provider)? else {
+        bail!("OAuth authorization changed while refreshing; run login again");
+    };
+    if current.authorization_id != claim.authorization_id
+        || current.revision != claim.revision
+        || current.refresh_claim != claim.refresh_claim
+        || claim.refresh_claim.is_none()
+    {
+        bail!("OAuth authorization changed while refreshing; the stale response was discarded");
+    }
+    let revision = current
+        .revision
+        .checked_add(1)
+        .context("OAuth token revision overflow")?;
+    if revision > i64::MAX as u64 {
+        bail!("OAuth token revision overflow");
+    }
+    let committed = TokenSnapshot {
+        token: token.clone(),
+        authorization_id: current.authorization_id,
+        revision,
+        refresh_claim: None,
+    };
+    write_snapshot(state, vm, provider, &committed)?;
+    Ok(committed)
+}
+
+/// Clear a failed request's claim, but never touch a replacement login.
+pub fn fail_refresh(state: &State, vm: &str, provider: &str, claim: &TokenSnapshot) -> Result<()> {
+    let _lock = crate::store_lock::StoreLock::oauth(state, vm, provider)?;
+    let Some(mut current) = read_snapshot(state, vm, provider)? else {
+        return Ok(());
+    };
+    if current.authorization_id == claim.authorization_id
+        && current.refresh_claim == claim.refresh_claim
+        && claim.refresh_claim.is_some()
+    {
+        current.refresh_claim = None;
+        write_snapshot(state, vm, provider, &current)?;
+    }
+    Ok(())
+}
+
+/// Remove the local authorization only if it is still the same login. A
+/// concurrent refresh of that authorization is allowed; a replacement login
+/// is retained.
+pub fn remove_authorization(
+    state: &State,
+    vm: &str,
+    provider: &str,
+    expected_id: &str,
+) -> Result<bool> {
+    let _lock = crate::store_lock::StoreLock::oauth(state, vm, provider)?;
+    let Some(current) = read_snapshot(state, vm, provider)? else {
+        return Ok(false);
+    };
+    if current.authorization_id != expected_id {
+        bail!("OAuth authorization changed during logout; the newer login was kept");
+    }
+    std::fs::remove_file(state.oauth_file(vm, provider))?;
+    Ok(true)
+}
+
+fn write_snapshot(state: &State, vm: &str, provider: &str, snapshot: &TokenSnapshot) -> Result<()> {
     crate::fsx::write_bytes_atomic(
         &state.oauth_file(vm, provider),
-        ts.to_json().as_bytes(),
+        encode_snapshot(snapshot).as_bytes(),
         0o600,
     )
 }
 
+/// Persist the authorization (0o600, atomic; the directory is created 0o700).
+pub fn save(state: &State, vm: &str, provider: &str, ts: &TokenSet) -> Result<()> {
+    let _lock = crate::store_lock::StoreLock::oauth(state, vm, provider)?;
+    write_snapshot(
+        state,
+        vm,
+        provider,
+        &TokenSnapshot {
+            token: ts.clone(),
+            authorization_id: new_authorization_id()?,
+            revision: 0,
+            refresh_claim: None,
+        },
+    )
+}
+
 /// Remove the stored authorization; false when there was none.
+#[cfg(test)]
 pub fn remove(state: &State, vm: &str, provider: &str) -> Result<bool> {
+    let _lock = crate::store_lock::StoreLock::oauth(state, vm, provider)?;
     let f = state.oauth_file(vm, provider);
     if !f.is_file() {
         return Ok(false);
@@ -296,22 +424,40 @@ pub fn remove(state: &State, vm: &str, provider: &str) -> Result<bool> {
 }
 
 /// Authorized provider names for one VM (from the `*.json` files).
+#[cfg(test)]
 pub fn providers_for(state: &State, vm: &str) -> Vec<String> {
-    let mut out: Vec<String> = std::fs::read_dir(state.oauth_dir(vm))
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-                .filter_map(|e| {
-                    e.path()
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().to_string())
-                })
-                .collect()
+    providers_for_checked(state, vm).unwrap_or_default()
+}
+
+/// List provider names while honoring each provider's short file lock.
+pub fn providers_for_checked(state: &State, vm: &str) -> Result<Vec<String>> {
+    let entries = match std::fs::read_dir(state.oauth_dir(vm)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut out: Vec<String> = entries
+        .collect::<std::io::Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| {
+            e.path()
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
         })
-        .unwrap_or_default();
+        .collect();
     out.sort();
-    out
+    let mut present = Vec::with_capacity(out.len());
+    for provider in &out {
+        let _lock = crate::store_lock::StoreLock::oauth(state, vm, provider)?;
+        let path = state.oauth_file(vm, provider);
+        if path.exists() {
+            // Ensure the listed file can be read as a complete atomic snapshot.
+            let _ = read_snapshot(state, vm, provider)?;
+            present.push(provider.clone());
+        }
+    }
+    Ok(present)
 }
 
 // ---------- URL helpers ----------
@@ -320,16 +466,52 @@ pub fn providers_for(state: &State, vm: &str) -> Vec<String> {
 /// self-hosted providers behind 127.0.0.1). Everything else fails closed —
 /// `file://`, `http://` to random hosts and friends never reach curl.
 pub fn validate_endpoint_url(url: &str, field: &str) -> Result<()> {
-    let loopback = url.starts_with("http://127.0.0.1")
-        || url.starts_with("http://localhost")
-        || url.starts_with("http://[::1]");
-    if url.starts_with("https://") || loopback {
-        if url.chars().any(char::is_whitespace) {
-            bail!("{field}='{url}': whitespace is not allowed in a URL");
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        bail!("{field}: whitespace and control characters are not allowed in the URL");
+    }
+    let (scheme, rest) = url
+        .split_once("://")
+        .with_context(|| format!("{field}: URL must include a scheme and authority"))?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') {
+        bail!("{field}: URL must have a host and must not contain user information");
+    }
+    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
+        let (host, tail) = bracketed
+            .split_once(']')
+            .with_context(|| format!("{field}: malformed IPv6 host"))?;
+        if host.parse::<std::net::Ipv6Addr>().is_err() {
+            bail!("{field}: malformed IPv6 host");
         }
+        let port = if tail.is_empty() {
+            None
+        } else {
+            Some(
+                tail.strip_prefix(':')
+                    .with_context(|| format!("{field}: malformed port"))?,
+            )
+        };
+        (format!("[{host}]"), port)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((host, port)) if !host.contains(':') => (host.to_string(), Some(port)),
+            Some(_) => bail!("{field}: IPv6 hosts must be enclosed in brackets"),
+            None => (authority.to_string(), None),
+        }
+    };
+    if host.is_empty()
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '[' | ']' | ':'))
+        || port.is_some_and(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        bail!("{field}: malformed host or port");
+    }
+    let loopback = matches!(host.as_str(), "127.0.0.1" | "localhost" | "[::1]");
+    if scheme == "https" || (scheme == "http" && loopback) {
         return Ok(());
     }
-    bail!("{field}='{url}': must be https:// (or loopback http://127.0.0.1 for local providers)")
+    bail!("{field}: must be https:// (or loopback http://127.0.0.1 for local providers)")
 }
 
 /// Percent-encoding for query keys/values and the form body (RFC 3986
@@ -403,7 +585,9 @@ pub fn build_auth_url(
 
 /// One POST to the token endpoint. The form body travels via stdin
 /// (`--data-binary @-`) so no secret value is visible in argv/`ps`; every
-/// parameter value is registered for log redaction.
+/// parameter value is registered for log redaction. `curl` runs with `-q`
+/// (never reads a user curlrc) and without proxy/CA overrides, so host
+/// configuration cannot redirect or capture the exchange.
 pub fn token_request(
     provider: &crate::config::OauthProvider,
     params: &[(&str, &str)],
@@ -418,23 +602,45 @@ pub fn token_request(
         .map(|(k, v)| format!("{}={}", percent_encode(k), percent_encode(v)))
         .collect::<Vec<_>>()
         .join("&");
-    let mut child = Command::new("curl")
-        .args([
-            "-sS",
-            "--max-time",
-            "30",
-            "-X",
-            "POST",
-            &provider.token_url,
-            "-H",
-            "Accept: application/json",
-            "-H",
-            "Content-Type: application/x-www-form-urlencoded",
-            // the body (code, verifier, refresh token, client secret) travels
-            // via stdin — nothing secret is visible in argv or `ps`
-            "--data-binary",
-            "@-",
-        ])
+    let mut command = Command::new("curl");
+    command.args([
+        // Must be first: disables ~/.curlrc, which could otherwise inject
+        // --trace-ascii/--output and capture the token request body.
+        "-q",
+        "-sS",
+        "--globoff",
+        "--max-time",
+        "30",
+        "-X",
+        "POST",
+        &provider.token_url,
+        "-H",
+        "Accept: application/json",
+        "-H",
+        "Content-Type: application/x-www-form-urlencoded",
+        // the body (code, verifier, refresh token, client secret) travels
+        // via stdin — nothing secret is visible in argv or `ps`
+        "--data-binary",
+        "@-",
+    ]);
+    // Keep proxy and CA overrides out of the secret-bearing token exchange; a
+    // user curlrc is already disabled by `-q`. Other variables are preserved
+    // so test harnesses can still point curl at a fake executable.
+    for key in [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+        "CURL_CA_BUNDLE",
+        "SSL_CERT_FILE",
+    ] {
+        command.env_remove(key);
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -449,22 +655,19 @@ pub fn token_request(
         .wait_with_output()
         .context("failed to run curl for the OAuth token request")?;
     if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        bail!(
-            "the OAuth token request to {} failed ({}): {}",
-            provider.token_url,
-            out.status,
-            err.trim()
-        );
+        bail!("the OAuth token request failed ({})", out.status);
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Parse a token-endpoint response (or an error body) into a [`TokenSet`].
 pub fn parse_token_response(body: &str, now: i64) -> Result<TokenSet> {
-    if let Some(err) = json_str_field(body, "error") {
-        let descr = json_str_field(body, "error_description").unwrap_or_default();
-        bail!("the provider rejected the OAuth exchange: {err} {descr}");
+    if json_str_field(body, "error").is_some() {
+        // Provider-controlled error fields may echo client secrets or request
+        // bodies. Never include either field in an error chain or log.
+        bail!(
+            "the provider rejected the OAuth request; inspect the provider configuration and try again"
+        );
     }
     let access_token = json_str_field(body, "access_token")
         .filter(|v| !v.is_empty())
@@ -474,9 +677,13 @@ pub fn parse_token_response(body: &str, now: i64) -> Result<TokenSet> {
     }
     let refresh_token = json_str_field(body, "refresh_token").unwrap_or_default();
     let scopes = json_str_field(body, "scope").unwrap_or_default();
-    let expires_at = json_num_field(body, "expires_in")
-        .map(|secs| now + secs)
-        .unwrap_or(0);
+    let expires_at = match json_num_field(body, "expires_in") {
+        Some(secs) if secs < 0 => bail!("the token response has a negative expires_in value"),
+        Some(secs) => now
+            .checked_add(secs)
+            .context("the token response expires_in value is out of range")?,
+        None => 0,
+    };
     crate::secrets::register(&access_token);
     crate::secrets::register(&refresh_token);
     Ok(TokenSet {
@@ -534,9 +741,27 @@ pub fn refresh(provider: &crate::config::OauthProvider, current: &TokenSet) -> R
     Ok(next)
 }
 
+/// Tokens to revoke at logout, with RFC 7009 type hints. The refresh token is
+/// sent first so the authorization grant can invalidate related access tokens.
+pub fn revocation_tokens(ts: &TokenSet) -> Vec<(&str, &str)> {
+    let mut tokens = Vec::with_capacity(2);
+    if !ts.refresh_token.is_empty() {
+        tokens.push((ts.refresh_token.as_str(), "refresh_token"));
+    }
+    if !ts.access_token.is_empty() {
+        tokens.push((ts.access_token.as_str(), "access_token"));
+    }
+    tokens
+}
+
 /// Best-effort RFC 7009 revocation (`logout`, when the provider publishes a
 /// revocation endpoint; failures are not fatal — the local tokens go anyway).
-pub fn revoke(provider: &crate::config::OauthProvider, url: &str, token: &str) -> Result<()> {
+pub fn revoke(
+    provider: &crate::config::OauthProvider,
+    url: &str,
+    token: &str,
+    token_type_hint: &str,
+) -> Result<()> {
     let temp = crate::config::OauthProvider {
         token_url: url.to_string(),
         ..provider.clone()
@@ -545,6 +770,7 @@ pub fn revoke(provider: &crate::config::OauthProvider, url: &str, token: &str) -
         &temp,
         &[
             ("token", token),
+            ("token_type_hint", token_type_hint),
             ("client_id", &provider.client_id),
             ("client_secret", &provider.client_secret),
         ],
@@ -563,7 +789,9 @@ pub fn wait_for_code(
     expected_state: &str,
     wait_seconds: u64,
 ) -> Result<String> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(wait_seconds);
+    let deadline = std::time::Instant::now()
+        .checked_add(Duration::from_secs(wait_seconds))
+        .context("OAuth wait timeout is out of range")?;
     listener
         .set_nonblocking(true)
         .context("cannot switch the callback socket to non-blocking")?;
@@ -749,12 +977,29 @@ mod tests {
 
         // an error body fails with the provider's message
         let err = parse_token_response(r#"{"error":"bad_verification_code"}"#, now).unwrap_err();
-        assert!(err.to_string().contains("bad_verification_code"), "{err}");
+        assert!(err.to_string().contains("provider rejected"), "{err}");
+        assert!(!err.to_string().contains("bad_verification_code"), "{err}");
+        let echoed = parse_token_response(
+            r#"{"error":"client_secret_sentinel","error_description":"refresh_sentinel client_secret_sentinel"}"#,
+            now,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(!echoed.contains("client_secret_sentinel"), "{echoed}");
+        assert!(!echoed.contains("refresh_sentinel"), "{echoed}");
 
         // no access_token — refuse
         assert!(parse_token_response(r#"{"token_type":"bearer"}"#, now).is_err());
         // a control character in the token — refuse
         assert!(parse_token_response(r#"{"access_token":"a\nb"}"#, now).is_err());
+        assert!(parse_token_response(r#"{"access_token":"at","expires_in":-1}"#, now).is_err());
+        assert!(
+            parse_token_response(
+                r#"{"access_token":"at","expires_in":9223372036854775807}"#,
+                now
+            )
+            .is_err()
+        );
 
         // no expires_in → no known expiry (GitHub-style non-expiring tokens)
         let noexp = parse_token_response(r#"{"access_token":"at"}"#, now).unwrap();
@@ -786,22 +1031,189 @@ mod tests {
         assert_eq!(providers_for(&state, "sandbox-vm"), Vec::<String>::new());
     }
 
+    fn token(access: &str) -> TokenSet {
+        TokenSet {
+            access_token: access.into(),
+            refresh_token: "refresh".into(),
+            scopes: "repo".into(),
+            obtained_at: 100,
+            expires_at: 200,
+        }
+    }
+
+    #[test]
+    fn refresh_claim_is_single_owner_and_stale_commit_cannot_replace_login() {
+        let base = std::path::Path::new(&std::env::var("HOME").unwrap()).join("Dev");
+        let dir = crate::testutil::TempDir::new(&base, "vmcrate-oauth-cas");
+        let state = State::new(dir.path());
+        save(&state, "vm", "provider", &token("initial")).unwrap();
+        let original = snapshot(&state, "vm", "provider").unwrap().unwrap();
+        let claim = claim_refresh(&state, "vm", "provider", &original).unwrap();
+        assert!(claim_refresh(&state, "vm", "provider", &original).is_err());
+        complete_refresh(&state, "vm", "provider", &claim, &token("refreshed")).unwrap();
+        let current = snapshot(&state, "vm", "provider").unwrap().unwrap();
+        assert_eq!(current.revision, 1);
+        assert_eq!(current.token.access_token, "refreshed");
+
+        let stale_claim = claim_refresh(&state, "vm", "provider", &current).unwrap();
+        save(&state, "vm", "provider", &token("replacement-login")).unwrap();
+        assert!(complete_refresh(&state, "vm", "provider", &stale_claim, &token("stale")).is_err());
+        fail_refresh(&state, "vm", "provider", &stale_claim).unwrap();
+        assert_eq!(
+            load(&state, "vm", "provider")
+                .unwrap()
+                .unwrap()
+                .access_token,
+            "replacement-login"
+        );
+    }
+
+    #[test]
+    fn logout_removes_claimed_same_authorization_but_keeps_new_login() {
+        let base = std::path::Path::new(&std::env::var("HOME").unwrap()).join("Dev");
+        let dir = crate::testutil::TempDir::new(&base, "vmcrate-oauth-logout-cas");
+        let state = State::new(dir.path());
+        save(&state, "vm", "provider", &token("initial")).unwrap();
+        let original = snapshot(&state, "vm", "provider").unwrap().unwrap();
+        let claim = claim_refresh(&state, "vm", "provider", &original).unwrap();
+        assert!(remove_authorization(&state, "vm", "provider", &claim.authorization_id).unwrap());
+        assert!(complete_refresh(&state, "vm", "provider", &claim, &token("late")).is_err());
+
+        save(&state, "vm", "provider", &token("new-login")).unwrap();
+        assert!(
+            remove_authorization(&state, "vm", "provider", &original.authorization_id).is_err()
+        );
+        assert_eq!(
+            load(&state, "vm", "provider")
+                .unwrap()
+                .unwrap()
+                .access_token,
+            "new-login"
+        );
+    }
+
+    #[test]
+    fn legacy_token_file_is_upgraded_under_store_lock() {
+        let base = std::path::Path::new(&std::env::var("HOME").unwrap()).join("Dev");
+        let dir = crate::testutil::TempDir::new(&base, "vmcrate-oauth-legacy");
+        let state = State::new(dir.path());
+        std::fs::create_dir_all(state.oauth_dir("vm")).unwrap();
+        std::fs::write(
+            state.oauth_file("vm", "provider"),
+            token("legacy").to_json(),
+        )
+        .unwrap();
+        let snapshot = snapshot(&state, "vm", "provider").unwrap().unwrap();
+        assert!(!snapshot.authorization_id.is_empty());
+        let stored = std::fs::read_to_string(state.oauth_file("vm", "provider")).unwrap();
+        assert!(stored.contains("_vmcrate_store_version"));
+        assert_eq!(
+            load(&state, "vm", "provider")
+                .unwrap()
+                .unwrap()
+                .access_token,
+            "legacy"
+        );
+    }
+
+    #[test]
+    fn unsupported_or_partial_store_metadata_fails_closed() {
+        let base = std::path::Path::new(&std::env::var("HOME").unwrap()).join("Dev");
+        let dir = crate::testutil::TempDir::new(&base, "vmcrate-oauth-metadata");
+        let state = State::new(dir.path());
+        std::fs::create_dir_all(state.oauth_dir("vm")).unwrap();
+        let path = state.oauth_file("vm", "provider");
+        std::fs::write(
+            &path,
+            r#"{"access_token":"token","_vmcrate_store_version":2}"#,
+        )
+        .unwrap();
+        assert!(snapshot(&state, "vm", "provider").is_err());
+        std::fs::write(
+            &path,
+            r#"{"access_token":"token","_vmcrate_store_version":1,"_vmcrate_revision":0}"#,
+        )
+        .unwrap();
+        assert!(snapshot(&state, "vm", "provider").is_err());
+    }
+
+    #[test]
+    fn refresh_revision_overflow_does_not_overwrite() {
+        let base = std::path::Path::new(&std::env::var("HOME").unwrap()).join("Dev");
+        let dir = crate::testutil::TempDir::new(&base, "vmcrate-oauth-revision-max");
+        let state = State::new(dir.path());
+        std::fs::create_dir_all(state.oauth_dir("vm")).unwrap();
+        let max = TokenSnapshot {
+            token: token("before"),
+            authorization_id: "known-id".into(),
+            revision: i64::MAX as u64,
+            refresh_claim: Some("claim-id".into()),
+        };
+        write_snapshot(&state, "vm", "provider", &max).unwrap();
+        assert!(complete_refresh(&state, "vm", "provider", &max, &token("after")).is_err());
+        assert_eq!(
+            load(&state, "vm", "provider")
+                .unwrap()
+                .unwrap()
+                .access_token,
+            "before"
+        );
+    }
+
+    #[test]
+    fn logout_revokes_refresh_then_access_token_with_type_hints() {
+        let ts = TokenSet {
+            access_token: "secret-access".into(),
+            refresh_token: "secret-refresh".into(),
+            scopes: String::new(),
+            obtained_at: 1,
+            expires_at: 2,
+        };
+        assert_eq!(
+            revocation_tokens(&ts),
+            vec![
+                ("secret-refresh", "refresh_token"),
+                ("secret-access", "access_token")
+            ]
+        );
+        let access_only = TokenSet {
+            refresh_token: String::new(),
+            ..ts
+        };
+        assert_eq!(
+            revocation_tokens(&access_only),
+            vec![("secret-access", "access_token")]
+        );
+    }
+
     #[test]
     fn endpoint_validation_fails_closed() {
         validate_endpoint_url("https://idp.test/token", "TOKEN_URL").unwrap();
         validate_endpoint_url("http://127.0.0.1:8642/token", "TOKEN_URL").unwrap();
         validate_endpoint_url("http://localhost:9/token", "TOKEN_URL").unwrap();
+        validate_endpoint_url("http://[::1]:9/token", "TOKEN_URL").unwrap();
         for bad in [
             "http://idp.test/token",
+            "http://localhost.attacker.test/token",
+            "http://127.0.0.1.attacker.test/token",
+            "https://user@idp.test/token",
+            "https:///token",
+            "https://idp.test:abc/token",
+            "https://[not-ipv6]/token",
+            "https://idp.test:9:10/token",
             "ftp://idp.test",
             "file:///etc/passwd",
             "",
             "https://idp.test/ token",
         ] {
-            assert!(
-                validate_endpoint_url(bad, "TOKEN_URL").is_err(),
-                "must reject: {bad}"
-            );
+            let error = validate_endpoint_url(bad, "TOKEN_URL").unwrap_err();
+            assert!(error.to_string().contains("TOKEN_URL"), "{error}");
+            if !bad.is_empty() {
+                assert!(
+                    !error.to_string().contains(bad),
+                    "endpoint may contain credentials: {error}"
+                );
+            }
         }
     }
 

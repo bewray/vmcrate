@@ -356,6 +356,7 @@ mod tests {
         Config {
             tart_bin: "tart".into(),
             vetu_bin: "vetu".into(),
+            openvmm_bin: "openvmm".into(),
             backend: crate::backends::BackendKind::default(),
             locale: crate::i18n::Locale::default(),
             vm_name_prefix: "sandbox-".into(),

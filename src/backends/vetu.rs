@@ -28,7 +28,7 @@ use std::process::{Command, Stdio};
 pub(crate) static VETU: VetuBackend = VetuBackend;
 
 /// openai/vetu via its CLI (Linux hosts, Linux guests).
-pub struct VetuBackend;
+pub(crate) struct VetuBackend;
 
 impl Backend for VetuBackend {
     fn kind(&self) -> BackendKind {
@@ -53,12 +53,18 @@ impl Backend for VetuBackend {
             .unwrap_or_else(|| "ok".to_string())
     }
 
-    /// `vetu list --quiet` — names one per line (local + OCI sources).
+    /// `vetu list --quiet` — names one per line (local + OCI sources). A
+    /// failed command is an error, never an empty registry.
     fn list(&self, cfg: &Config) -> Result<Vec<String>> {
-        let out = Command::new(&cfg.vetu_bin)
-            .args(["list", "--quiet"])
-            .output()
-            .context("failed to run vetu list --quiet")?;
+        let out = super::run_bounded(
+            Command::new(&cfg.vetu_bin).args(["list", "--quiet"]),
+            super::QUERY_TIMEOUT,
+            "vetu list --quiet",
+        )?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            bail!("vetu list --quiet failed ({}): {}", out.status, err.trim());
+        }
         Ok(String::from_utf8_lossy(&out.stdout)
             .lines()
             .map(str::trim)
@@ -75,8 +81,48 @@ impl Backend for VetuBackend {
     /// is the last column, the name the second (our names never contain
     /// whitespace — the name policy guarantees it).
     fn state(&self, cfg: &Config, name: &str) -> Option<String> {
-        let out = Command::new(&cfg.vetu_bin).arg("list").output().ok()?;
+        let out = super::run_bounded(
+            Command::new(&cfg.vetu_bin).arg("list"),
+            super::QUERY_TIMEOUT,
+            "vetu list",
+        )
+        .ok()?;
         tart::parse_list_state(&String::from_utf8_lossy(&out.stdout), name)
+    }
+
+    fn state_checked(&self, cfg: &Config, name: &str) -> Result<Option<String>> {
+        let out = super::run_bounded(
+            Command::new(&cfg.vetu_bin).arg("list"),
+            super::QUERY_TIMEOUT,
+            "vetu list for VM status",
+        )?;
+        if !out.status.success() {
+            bail!(
+                "vetu list failed while checking VM '{name}' status ({})",
+                out.status
+            );
+        }
+        tart::parse_list_state_checked(&String::from_utf8_lossy(&out.stdout), name)
+    }
+
+    fn state_checked_timeout(
+        &self,
+        cfg: &Config,
+        name: &str,
+        timeout: std::time::Duration,
+    ) -> Result<Option<String>> {
+        let out = super::run_bounded(
+            Command::new(&cfg.vetu_bin).arg("list"),
+            timeout,
+            "vetu list status query",
+        )?;
+        if !out.status.success() {
+            bail!(
+                "vetu list failed while checking VM '{name}' status ({})",
+                out.status
+            );
+        }
+        tart::parse_list_state_checked(&String::from_utf8_lossy(&out.stdout), name)
     }
 
     fn running(&self, cfg: &Config, name: &str) -> bool {
@@ -85,19 +131,30 @@ impl Backend for VetuBackend {
 
     /// stdout of `vetu ip NAME`, or empty on any failure.
     fn ip(&self, cfg: &Config, name: &str) -> Option<String> {
-        let out = Command::new(&cfg.vetu_bin)
-            .args(["ip", name])
-            .output()
-            .ok()?;
+        let out = super::run_bounded(
+            Command::new(&cfg.vetu_bin).args(["ip", name]),
+            super::QUERY_TIMEOUT,
+            "vetu ip",
+        )
+        .ok()?;
         let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
         (!s.is_empty()).then_some(s)
     }
 
     fn require_running(&self, cfg: &Config, name: &str) -> Result<String> {
-        if !self.running(cfg, name) {
+        if self.state_checked(cfg, name)?.as_deref() != Some("running") {
             bail!("VM '{name}' is not running. Try: vmcrate start {name}");
         }
-        let ip = self.ip(cfg, name).unwrap_or_default();
+        let out = super::run_bounded(
+            Command::new(&cfg.vetu_bin).args(["ip", name]),
+            super::QUERY_TIMEOUT,
+            "vetu ip",
+        )?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            bail!("vetu ip {name} failed ({}): {}", out.status, err.trim());
+        }
+        let ip = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if ip.is_empty() {
             bail!("VM '{name}' is running but has no IP yet — wait a few seconds");
         }
@@ -130,23 +187,24 @@ impl Backend for VetuBackend {
 
     /// `vetu set NAME --cpu N --memory MIB` — persistent, like tart set.
     fn set_resources(&self, cfg: &Config, name: &str, cpu: &str, memory: &str) -> Result<()> {
-        let status = Command::new(&cfg.vetu_bin)
-            .args(["set", name, "--cpu", cpu, "--memory", memory])
-            .stdout(Stdio::null())
-            .status()
-            .context("failed to spawn vetu set")?;
-        if !status.success() {
-            bail!("vetu set {name} failed ({status})");
+        let out = super::run_bounded(
+            Command::new(&cfg.vetu_bin).args(["set", name, "--cpu", cpu, "--memory", memory]),
+            super::MUTATE_TIMEOUT,
+            "vetu set",
+        )?;
+        if !out.status.success() {
+            bail!("vetu set {name} failed ({})", out.status);
         }
         Ok(())
     }
 
     /// `vetu set NAME --disk-size GB` — grow-only, like tart.
     fn set_disk_size(&self, cfg: &Config, name: &str, disk_gb: &str) -> Result<()> {
-        let out = Command::new(&cfg.vetu_bin)
-            .args(["set", name, "--disk-size", disk_gb])
-            .output()
-            .context("failed to spawn vetu set")?;
+        let out = super::run_bounded(
+            Command::new(&cfg.vetu_bin).args(["set", name, "--disk-size", disk_gb]),
+            super::MUTATE_TIMEOUT,
+            "vetu set --disk-size",
+        )?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
             bail!("vetu set {name} --disk-size {disk_gb}: {}", err.trim());
@@ -160,6 +218,19 @@ impl Backend for VetuBackend {
             .args(["stop", name])
             .stderr(Stdio::null())
             .status();
+    }
+
+    fn stop_checked(&self, cfg: &Config, name: &str, timeout: std::time::Duration) -> Result<()> {
+        let out = super::run_bounded(
+            Command::new(&cfg.vetu_bin).args(["stop", name]),
+            timeout,
+            "vetu stop",
+        )?;
+        let status = out.status;
+        if !status.success() {
+            bail!("vetu stop {name} failed ({status})");
+        }
+        Ok(())
     }
 
     /// `vetu delete NAME` (best effort; stdin carries a y just in case).
@@ -176,6 +247,24 @@ impl Backend for VetuBackend {
             let _ = stdin.write_all(b"y\n");
         }
         let _ = child.wait();
+    }
+
+    fn delete_checked_timeout(
+        &self,
+        cfg: &Config,
+        name: &str,
+        timeout: std::time::Duration,
+    ) -> Result<()> {
+        let out = super::run_bounded_input(
+            Command::new(&cfg.vetu_bin).args(["delete", name]),
+            timeout,
+            "vetu delete",
+            Some(b"y\n"),
+        )?;
+        if !out.status.success() {
+            bail!("vetu delete {name} failed ({})", out.status);
+        }
+        Ok(())
     }
 
     /// The `nohup vetu run … > log 2>&1 &` analogue: own process group, the

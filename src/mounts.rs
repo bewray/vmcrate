@@ -114,7 +114,7 @@ pub fn add_mount(
         format!(" ({flags})")
     };
     let guest = state
-        .conf_value(name, "OS", "macos")
+        .conf_value(name, "OS", &cfg.default_os)
         .ok()
         .and_then(|os| crate::platform::GuestOs::parse(&os))
         .unwrap_or(crate::platform::GuestOs::Macos);
@@ -187,6 +187,7 @@ mod tests {
         let cfg = crate::config::Config {
             tart_bin: "tart".into(),
             vetu_bin: "vetu".into(),
+            openvmm_bin: "openvmm".into(),
             backend: crate::backends::BackendKind::default(),
             locale: crate::i18n::Locale::default(),
             vm_name_prefix: "sandbox-".into(),

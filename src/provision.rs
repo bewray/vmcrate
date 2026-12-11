@@ -190,7 +190,7 @@ pub fn run_step(cfg: &Config, state: &State, vm: &str, step: &Step, force: bool)
     stdin_script.extend_from_slice(&script);
 
     let mut child = Command::new("ssh")
-        .args(crate::ssh::ssh_opts(state))
+        .args(crate::ssh::ssh_opts(state, vm))
         .args(["-o", "BatchMode=yes"])
         .arg(format!("{user}@{ip}"))
         .arg("/bin/sh -s")

@@ -53,11 +53,9 @@ jobs:
       - run: bash -n scripts/install.sh
 
   test-linux:
-    name: tests (ubuntu-latest, BACKEND=vetu target)
-    # The Linux host path: the same shim-based suite (bash shims are
-    # platform-neutral) plus the procps `ps` variant from the platform seam.
-    # Real-vetu smoke stays a manual gate (VMCRATE_E2E) until a runner with
-    # vetu is available.
+    name: tests (ubuntu-latest host)
+    # Linux-host unit paths and the Vetu shim tests. Tart-host CLI scenarios
+    # are exercised on macOS; compile the full integration binaries here.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -65,9 +63,12 @@ jobs:
         with:
           toolchain: 1.100.1
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked
-      - run: cargo test --locked --test cli
-      - run: cargo test --locked --test security
+      - run: cargo test --locked --lib
+      - run: cargo test --locked --test cli vetu_backend_full_lifecycle
+      - run: cargo test --locked --test cli create_backend_is_persisted_and_routes_later_commands
+      - run: cargo test --locked --test cli vetu_restart_gui_is_refused
+      - run: cargo test --locked --test cli --no-run
+      - run: cargo test --locked --test security --no-run
       - run: bash -n scripts/install.sh
 
   advisories:

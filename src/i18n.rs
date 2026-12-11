@@ -98,10 +98,10 @@ fn lookup(locale: Locale, key: &str) -> Option<&'static str> {
         (Locale::En, "init.mount_whitelist") => Some("mount whitelist: %roots%"),
         (Locale::Ru, "init.mount_whitelist") => Some("белый список маунтов: %roots%"),
         (Locale::En, "init.done_next") => Some(
-            "done. Next: vmcrate create <name> && vmcrate up <name> && vmcrate keyinstall <name>",
+            "done. Next: vmcrate create <name> && vmcrate start <name> && vmcrate keyinstall <name>",
         ),
         (Locale::Ru, "init.done_next") => Some(
-            "готово. Далее: vmcrate create <name> && vmcrate up <name> && vmcrate keyinstall <name>",
+            "готово. Далее: vmcrate create <name> && vmcrate start <name> && vmcrate keyinstall <name>",
         ),
 
         // — create —
@@ -170,10 +170,10 @@ fn lookup(locale: Locale, key: &str) -> Option<&'static str> {
         (Locale::En, "ssh_config.warn") => Some("cannot update ~/.ssh/config: %error%"),
         (Locale::Ru, "ssh_config.warn") => Some("не удалось обновить ~/.ssh/config: %error%"),
         (Locale::En, "start.key_not_installed") => {
-            Some("the SSH key is not installed in the guest yet — run: vmcrate keyinstall %name%")
+            Some("Next step: install the sandbox SSH key with: vmcrate keyinstall %name%")
         }
         (Locale::Ru, "start.key_not_installed") => {
-            Some("SSH-ключ в гостя ещё не установлен — выполните: vmcrate keyinstall %name%")
+            Some("Далее установите SSH-ключ песочницы: vmcrate keyinstall %name%")
         }
 
         // — lifecycle —

@@ -8,6 +8,7 @@ use anyhow::{Context as _, Result, bail};
 pub fn run(ctx: &Ctx, raw_name: &str, action: Option<MountAction>) -> Result<i32> {
     let name = ctx.normalize_name(raw_name)?;
     ctx.state.require_vm(&name)?;
+    let vm_cfg = ctx.config_for_vm(&name)?;
     match action.unwrap_or(MountAction::List) {
         MountAction::Add {
             host,
@@ -57,10 +58,19 @@ pub fn run(ctx: &Ctx, raw_name: &str, action: Option<MountAction>) -> Result<i32
                 }
             }
             crate::mounts::check_alias_collisions(&specs)?;
+            let requested_mounts: Vec<_> = specs
+                .iter()
+                .map(|s| crate::state::Mount {
+                    host: s.host.clone(),
+                    alias: s.alias.clone(),
+                    flags: s.flags.clone(),
+                })
+                .collect();
+            crate::api::validate_features(&vm_cfg, false, "no", &requested_mounts)?;
             let mut added = Vec::new();
             for s in &specs {
                 added.push(crate::mounts::add_mount(
-                    &ctx.cfg,
+                    &vm_cfg,
                     &ctx.state,
                     &name,
                     &s.host,
@@ -86,7 +96,7 @@ pub fn run(ctx: &Ctx, raw_name: &str, action: Option<MountAction>) -> Result<i32
                 );
             }
             ui::warn(format!(
-                "mounts are applied on start — restart the VM: vmcrate stop {name} && vmcrate up {name}"
+                "mounts are applied on start — restart the VM: vmcrate stop {name} && vmcrate start {name}"
             ));
         }
         MountAction::Remove { host, alias } => match (host, alias) {
@@ -112,7 +122,7 @@ pub fn run(ctx: &Ctx, raw_name: &str, action: Option<MountAction>) -> Result<i32
         MountAction::List => {
             let guest = ctx
                 .state
-                .conf_value(&name, "OS", "macos")
+                .conf_value(&name, "OS", &ctx.cfg.default_os)
                 .ok()
                 .and_then(|os| crate::platform::GuestOs::parse(&os))
                 .unwrap_or(crate::platform::GuestOs::Macos);
