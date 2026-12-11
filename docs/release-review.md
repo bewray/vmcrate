@@ -1,4 +1,4 @@
-# Release review: 0.3.0-beta.2
+# Release review: 0.3.0-beta.3
 
 Review date: 2026-12-11. Scope: the uncommitted working tree on
 `feature/platform-layer-ci` after the security, concurrency, backend and CLI
@@ -25,6 +25,8 @@ validation. Existing workspace changes were preserved.
 | P3 | `src/commands/tui.rs` | Interactive `vmcrate tui` dashboard over VMs and events, with a clean terminal guard. |
 | P3 | `tests/escape.rs` | Penetration suite: name traversal, `.conf` newline injection, mount-alias traversal, guest-path non-resolution. |
 | P3 | `src/commands/oauth.rs` | `oauth list` shows refresh availability; `logout` warns when the provider has no revocation endpoint. |
+| P2 | `src/commands/start.rs` | Linux guests never received Tart's virtio-fs share; `start` now mounts the `com.apple.virtio-fs.automount` tag at `/mnt/shared` and warns with the manual command on failure. |
+| P2 | `src/ctx.rs` | Exact compose-prefixed names were re-prefixed, breaking `net pair`; an existing exact metadata file now wins. |
 
 ## Final validation
 
@@ -32,7 +34,7 @@ Host: macOS ARM64 (Apple M3 Max), macOS 27.0, repository-pinned toolchain.
 
 - `cargo fmt --all -- --check`: passed.
 - `cargo clippy --all-targets --locked -- -D warnings`: passed.
-- `cargo test --locked`: 402 tests passed (library, CLI, and the remaining
+- `cargo test --locked`: 403 tests passed (library, CLI, and the remaining
   suites, including the new escape suite). The three Linux-only Vetu scenarios are compiled out on
   macOS and run in the Linux CI job.
 - Live beta-gate run on Tart 2.42.0: default-deny egress and guest-root bypass

@@ -1,6 +1,6 @@
 [package]
 name = "vmcrate"
-version = "0.3.0-beta.2"
+version = "0.3.0-beta.3"
 edition = "2024"
 description = "vmcrate — a VM sandbox manager for safe AI agent work"
 repository = "https://github.com/bewray/vmcrate"

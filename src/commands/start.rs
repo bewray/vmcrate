@@ -131,6 +131,19 @@ pub fn run_named(ctx: &Ctx, name: &str, gui: bool) -> Result<i32> {
     ));
     logging::audit("vm_started", &name, &format!("ip={ip}"));
 
+    // Tart exposes Linux shares through one virtio-fs device tagged
+    // `com.apple.virtio-fs.automount`; the guest image does not mount it, so
+    // `/mnt/shared/<alias>` would not exist. Mount it once at the documented
+    // root; `mountpoint` keeps a repeat start idempotent.
+    if guest == crate::platform::GuestOs::Linux && !mounts.is_empty() {
+        match crate::ssh::run_expect_ssh(cfg, state, &name, LINUX_SHARE_MOUNT_CMD) {
+            Ok(()) => ui::info("Linux shared folders mounted at /mnt/shared"),
+            Err(error) => ui::warn(format!(
+                "Linux shared folders were not mounted automatically — run in the guest: {LINUX_SHARE_MOUNT_CMD} ({error:#})"
+            )),
+        }
+    }
+
     // remember the IP in .conf and refresh the managed ~/.ssh/config block.
     // The extra IP key is unread by anything else: conf_value reads only the
     // keys it knows.
@@ -186,4 +199,19 @@ pub fn ssh_key_works(state: &crate::state::State, name: &str, ip: &str) -> bool 
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
+}
+
+/// One-shot mount of Tart's Linux virtio-fs automount device.
+const LINUX_SHARE_MOUNT_CMD: &str = "sudo mkdir -p /mnt/shared; mountpoint -q /mnt/shared || sudo mount -t virtiofs com.apple.virtio-fs.automount /mnt/shared";
+
+#[cfg(test)]
+mod tests {
+    use super::LINUX_SHARE_MOUNT_CMD;
+
+    #[test]
+    fn linux_share_mount_command_targets_the_automount_tag() {
+        assert!(LINUX_SHARE_MOUNT_CMD.contains("com.apple.virtio-fs.automount"));
+        assert!(LINUX_SHARE_MOUNT_CMD.contains("/mnt/shared"));
+        assert!(LINUX_SHARE_MOUNT_CMD.contains("mountpoint -q"));
+    }
 }

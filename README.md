@@ -30,7 +30,7 @@ Compose services can select their own backend when the selected adapter is suppo
 
 OpenVMM is reserved for future integration. Its name is recognized, but VM operations fail closed until the runtime and guest-agent contract is implemented and verified.
 
-Beta notes and validation limits: [0.3.0-beta.2](docs/releases/0.3.0-beta.2.md).
+Beta notes and validation limits: [0.3.0-beta.3](docs/releases/0.3.0-beta.3.md).
 
 ## Install
 
