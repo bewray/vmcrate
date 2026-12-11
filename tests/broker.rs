@@ -97,7 +97,7 @@ fn provider_keys_are_host_only_and_summaries_never_return_them() {
             "unit",
             ProviderConfig {
                 kind: ProviderKind::OpenAi,
-                model: "gpt-test".into(),
+                model: "test-model".into(),
                 max_output_tokens: 256,
             },
             b"sk-test-key-1234567890",
@@ -113,7 +113,7 @@ fn provider_keys_are_host_only_and_summaries_never_return_them() {
                 "../x",
                 ProviderConfig {
                     kind: ProviderKind::OpenAi,
-                    model: "gpt-test".into(),
+                    model: "test-model".into(),
                     max_output_tokens: 256
                 },
                 b"sk-test-key-1234567890"
@@ -126,7 +126,7 @@ fn provider_keys_are_host_only_and_summaries_never_return_them() {
                 "unit",
                 ProviderConfig {
                     kind: ProviderKind::OpenAi,
-                    model: "gpt-test".into(),
+                    model: "test-model".into(),
                     max_output_tokens: 256
                 },
                 b"bad\nsecret-value"

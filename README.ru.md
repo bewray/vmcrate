@@ -2,7 +2,7 @@
 
 **VM-песочницы для разработки и работы ИИ-агентов.** Запускайте macOS- и Linux-гостей на macOS-хосте через Tart или Linux-гостей на Linux-хосте через vetu. Явно выбирайте каталоги для общего доступа, передавайте секреты отдельно и управляйте проектом из нескольких VM через CLI.
 
-> [English](README.md) · [Вики для пользователей и операторов](wiki/README.md) · [Сгенерированная вики по коду](openwiki/index.md) · [Пользовательские сценарии и реальные проверки](USER_CASES.md)
+> [English](README.md) · [Вики для пользователей и операторов](wiki/README.md) · [Пользовательские сценарии и реальные проверки](USER_CASES.md)
 
 [![Rust](https://img.shields.io/badge/Rust-CLI-orange?logo=rust)](https://www.rust-lang.org/) [![Tart](https://img.shields.io/badge/Tart-macOS%20host-blue?logo=apple)](https://tart.run/) [![Гости Tart](https://img.shields.io/badge/Tart%20guests-macOS%20%2B%20Linux-blue)](https://tart.run/) [![vetu](https://img.shields.io/badge/vetu-Linux%20host-yellow?logo=linux)](https://github.com/openai/vetu) [![Гости vetu](https://img.shields.io/badge/vetu%20guests-Linux-yellow)](https://github.com/openai/vetu)
 

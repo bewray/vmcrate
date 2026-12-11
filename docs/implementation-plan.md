@@ -119,11 +119,11 @@ Audit provider configuration, callback state/PKCE verification, loopback listene
 
 ### 6. Documentation and release readiness
 
-**Status: Partial.** CLI help, README English/Russian, user cases, support matrix, and backend/OAuth/platform reports were updated. The repository contains no OpenWiki maintenance configuration or completed-run record, and OpenWiki retrieval/maintenance tools are unavailable in this session. Generated `openwiki/` pages were left untouched pending the repository's actual maintenance workflow.
+**Status: Partial.** CLI help, README English/Russian, user cases, support matrix, and backend/OAuth/platform reports were updated.
 
 **Exit criteria:** docs and CLI agree; aliases and migrations are explicit; platform checks distinguish mock from live runs; generated evidence reflects source; release notes cover behavior and known limitations.
 
 ## Workspace cleanup completed for this plan
 
-The ignored `tmp/` directory contained 70 files (about 10 MB), including scripts, research data, logs, and diagnostic captures. Because it was user/workspace material rather than confirmed disposable output, it was moved intact to `/Users/zvladimir/Dev/Infra/tartctl-tmp-archive-20261210`, after verifying that the destination did not exist. No contents were copied into this plan. No files in `openwiki/` or `wiki/` were removed or edited.
+The ignored `tmp/` directory contained 70 files (about 10 MB), including scripts, research data, logs, and diagnostic captures. Because it was user/workspace material rather than confirmed disposable output, it was moved intact to `/Users/zvladimir/Dev/Infra/tartctl-tmp-archive-20261210`, after verifying that the destination did not exist. No contents were copied into this plan. No files in `wiki/` were removed or edited.
 

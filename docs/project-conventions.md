@@ -5,7 +5,7 @@ This repository follows the same general rule we want across projects: discover 
 ## Working in this repository
 
 - Treat `src/`, its tests, and CLI output as the authority for implemented behavior. `README.md`, `README.ru.md`, `USER_CASES.md`, and `wiki/` explain supported use; plans describe future work. Do not describe a planned capability as shipped.
-- `openwiki/` is generated evidence. Retrieve it only when it resolves a relevant architectural question, and refresh it using the documented repository process after source changes. Do not hand-edit generated pages.
+- Keep the user and operator wiki (`wiki/`) in sync with CLI behaviour; source code and tests are authoritative.
 - Inspect `git status` before editing. Existing modifications and untracked files belong to the workspace owner unless the task says otherwise. Keep your edits scoped, and do not clean ignored files just because Git does not show them.
 - When cleanup is requested, inspect contents and provenance first. Preserve research or diagnostic material by moving it to a clearly named archive outside the repository; check that the destination does not already exist. Record the path and counts without copying sensitive contents into reports.
 - Keep platform (macOS/Linux), guest OS (macOS/Linux/Windows), and VM backend (Tart/vetu/other) distinct. Backend capability checks must happen before state or VM mutations. When support differs, say which combination is supported and which constraint applies.

@@ -37,7 +37,7 @@ Full output for this freeze is retained in `target/sandbox-journal-store-validat
 
 ## Workspace and generated evidence
 
-All pre-existing user changes were preserved. No commit, tag, push, publish, or RC archive replacement was performed. The repository's implementation plan records that no OpenWiki maintenance configuration or completed-run record is available; generated `openwiki/` pages were not hand-edited or regenerated. Refresh them only through the repository's documented maintenance workflow when one is available.
+All pre-existing user changes were preserved. No commit, tag, push, publish, or RC archive replacement was performed.
 
 ## Deferred roadmap
 

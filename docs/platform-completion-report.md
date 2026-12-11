@@ -15,4 +15,4 @@
 - No Linux host, Vetu binary, or Docker CLI/daemon was available. Linux/Tart and Linux/Vetu host setup and live behavior remain unverified. The Linux CI workflow is configured to exercise the Tart/Vetu mixed Compose route with shims; no CI run or live mixed project was performed here. A separate microVM runtime is not integrated; the existing `microvm` aliases continue to resolve to Vetu.
 - The Tart smoke did not exercise SSH key installation, host mounts, peer networking, secrets/OAuth, Compose build/provision, or Docker socket forwarding.
 - Windows and the reserved AVF/QEMU adapters have no supported host runs.
-- No OpenWiki maintenance configuration, completed-run record, or maintenance tool was available. Generated `openwiki/` content was left untouched; no repository process was available to refresh it.
+

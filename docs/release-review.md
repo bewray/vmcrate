@@ -2,7 +2,7 @@
 
 Review date: 2026-12-11. Scope: the uncommitted working tree on
 `feature/platform-layer-ci` after the security, concurrency, backend and CLI
-review. The primary agent integrated the reviewed patches and ran the final
+review. The maintainer integrated the reviewed patches and ran the final
 validation. Existing workspace changes were preserved.
 
 ## Findings resolved

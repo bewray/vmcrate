@@ -2,7 +2,7 @@
 
 **VM sandboxes for development and AI-agent work.** Run isolated macOS or Linux guests on a macOS host with Tart, or Linux guests on a Linux host with vetu. Share only selected project directories, deliver secrets separately, and manage repeatable multi-VM projects from the CLI.
 
-> [Русская версия](README.ru.md) · [User and operator wiki](wiki/README.md) · [Generated code wiki](openwiki/index.md) · [User cases and live verification](USER_CASES.md)
+> [Русская версия](README.ru.md) · [User and operator wiki](wiki/README.md) · [User cases and live verification](USER_CASES.md)
 
 [![Rust](https://img.shields.io/badge/Rust-CLI-orange?logo=rust)](https://www.rust-lang.org/) [![Tart](https://img.shields.io/badge/Tart-macOS%20host-blue?logo=apple)](https://tart.run/) [![Tart guests](https://img.shields.io/badge/Tart%20guests-macOS%20%2B%20Linux-blue)](https://tart.run/) [![vetu](https://img.shields.io/badge/vetu-Linux%20host-yellow?logo=linux)](https://github.com/openai/vetu) [![vetu guests](https://img.shields.io/badge/vetu%20guests-Linux-yellow)](https://github.com/openai/vetu)
 

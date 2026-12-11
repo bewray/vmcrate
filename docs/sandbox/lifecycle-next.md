@@ -17,4 +17,4 @@ This follow-up closes the remaining unbounded backend CLI operations in `rm` and
 
 ## Evidence limits
 
-Lifecycle reliability tests use fake backend CLIs. They prove timeout/error cleanup behavior, not behavior against a live hypervisor. OpenWiki generated pages are not edited manually; refresh requires the repository's documented maintenance workflow.
+Lifecycle reliability tests use fake backend CLIs. They prove timeout/error cleanup behavior, not behavior against a live hypervisor.

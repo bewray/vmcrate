@@ -1,6 +1,6 @@
 # Baseline preservation and restore plan
 
-This audit was performed against the preserved copy at `tartctl-openvmm-work/legacy`; it is the user's dirty working tree snapshot, not a pristine checkout. The original repository remains at HEAD `ac098769bfc012da37f47ecacc2d7314972e15ab`, branch `feature/platform-layer-ci`. Its working tree had edits to CI, contributor/user docs, Cargo.lock, README files, API/backend/CLI/config/platform/state/security/SSH/network/commands, and tests; untracked content included `AGENTS.md`, `docs/`, `openwiki/`, `wiki/`, and `src/commands/docker.rs`.
+This audit was performed against the preserved copy at `tartctl-openvmm-work/legacy`; it is the user's dirty working tree snapshot, not a pristine checkout. The original repository remains at HEAD `ac098769bfc012da37f47ecacc2d7314972e15ab`, branch `feature/platform-layer-ci`. Its working tree had edits to CI, contributor/user docs, Cargo.lock, README files, API/backend/CLI/config/platform/state/security/SSH/network/commands, and tests; untracked content included `docs/`, `wiki/`, and `src/commands/docker.rs`.
 
 The coordinating agent created a Git archive of the tracked baseline at `archive/tart-runtime`, and a separate `feat/openvmm-runtime` worktree at `/Users/zvladimir/Dev/Infra/tartctl-openvmm-work/integration`, overlaying the 119 nonignored baseline files. Recovery evidence is outside the source tree:
 
