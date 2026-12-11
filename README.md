@@ -30,7 +30,7 @@ Compose services can select their own backend when the selected adapter is suppo
 
 OpenVMM is reserved for future integration. Its name is recognized, but VM operations fail closed until the runtime and guest-agent contract is implemented and verified.
 
-Beta notes and validation limits: [0.3.0-beta.3](docs/releases/0.3.0-beta.3.md).
+Beta notes and validation limits: [0.3.0-beta.4](docs/releases/0.3.0-beta.4.md).
 
 ## Install
 
@@ -39,6 +39,9 @@ On macOS, install Tart and the system SSH tools, then build vmcrate:
 ```bash
 brew install openai/tools/tart
 scripts/install.sh --user
+hash -r
+command -v vmcrate && vmcrate --version      # expect vmcrate 0.3.0-beta.3
+cmp -s target/release/vmcrate "$(command -v vmcrate)" && echo "byte-identical"
 vmcrate init
 ```
 
@@ -57,6 +60,8 @@ vmcrate rm dev -f
 ```
 
 `exec` treats each trailing command argument literally and preserves its boundary on POSIX guest shells. Use `vmcrate exec dev sh -c 'command with shell syntax'` when shell operators or expansion are intentional. See the [managed SSH transport contract](docs/sandbox/ssh-transport.md).
+
+`create` prints the full VM name (`sandbox-dev`) and the guest mount path: macOS guests see shares under `/Volumes/My Shared Files/<alias>`, Linux guests under `/mnt/shared/<alias>` (mounted by `start`).
 
 For a Linux guest on Tart, use `--os linux`. On a Linux host with vetu, Linux is the only supported guest OS. The first image pull may take several gigabytes.
 
@@ -101,9 +106,11 @@ vmcrate secret dev push --key NPM_TOKEN
 printf '%s' "$OPENAI_API_KEY" | vmcrate provider set openai-dev --kind openai --model MODEL_ID
 vmcrate provider set local-fixture --kind local --port 8765 --model MODEL_ID
 vmcrate provider list
+```
 
 `provider set --kind openai` rejects terminal input and reads a bounded key from piped or redirected stdin. The local Responses option stores no credential and only targets the explicit loopback port. `provider list` never displays key values. See the [provider and run contract](docs/sandbox/run-contract.md).
 
+```bash
 # Repeatable guest setup
 vmcrate provision dev --script scripts/bootstrap.sh
 
@@ -114,11 +121,15 @@ vmcrate build -f Sandboxfile.yaml
 
 The full command list is in [the CLI reference](wiki/cli.md); task-based walkthroughs are in [the wiki](wiki/README.md).
 
+### Monitoring
+
+`vmcrate events` searches the structured JSONL stream (`kind=egress` decisions today) with `--kind`, `--grep`, `--since 15m`, `--limit` and `--json`. `vmcrate tui` opens a live dashboard: `q` quit, `r` refresh, `j`/`k` move, `Enter` shows the selected VM's run log, `a` returns to events. Events are destination-scoped, so `--vm` matches the subject text, not a VM name.
+
 ## Security model
 
 Mounts must be explicitly added and remain under configured `allowed_mount_roots` (default `~/Dev`). System paths and the vmcrate secret store are denied. Secret-looking files are rejected or warned about according to `secret_policy`; sanitized copies exclude configured secret patterns and are read-only. Secret values are not stored in argv or audit logs. See [mounts and security](wiki/mounts-and-security.md) and [secrets](wiki/secrets-and-oauth.md).
 
-SSH host keys are pinned in `$STATE_DIR/ssh_known_hosts` per VM name; changed keys are rejected, and `vmcrate rm` removes the pin. The first connection uses OpenSSH `accept-new`, so it trusts the first key seen. Run guests on a trusted host network.
+SSH host keys are pinned in `"${VMCRATE_STATE_DIR:-$HOME/.vmcrate}"/ssh_known_hosts` per VM name; changed keys are rejected, and `vmcrate rm` removes the pin. The first connection uses OpenSSH `accept-new`, so it trusts the first key seen. Run guests on a trusted host network.
 
 ### Host Docker access
 
@@ -126,7 +137,7 @@ Linux VMs can opt in to the selected host Docker context with `vmcrate docker en
 
 ## State and diagnostics
 
-Default state is `~/.vmcrate`; set `VMCRATE_STATE_DIR` to change it. `vmcrate doctor --name NAME` performs bounded, read-only backend and operation-journal checks for one VM. It reports unfinished intent without deciding whether it is active or interrupted, and does not reconcile or repair operations. `vmcrate info NAME`, `vmcrate logs NAME`, `-v`/`-vv`, and `RUST_LOG` also help diagnose a guest. Security events are in `$STATE_DIR/logs/audit.log`. See the [doctor contract](docs/sandbox/recovery-contract.md).
+Default state is `~/.vmcrate`; set `VMCRATE_STATE_DIR` to change it. `vmcrate doctor --name NAME` performs bounded, read-only backend and operation-journal checks for one VM. It reports unfinished intent without deciding whether it is active or interrupted, and does not reconcile or repair operations. `vmcrate info NAME`, `vmcrate logs NAME`, `-v`/`-vv`, and `RUST_LOG` also help diagnose a guest. Security events are in `"${VMCRATE_STATE_DIR:-$HOME/.vmcrate}"/logs/audit.log`. See the [doctor contract](docs/sandbox/recovery-contract.md).
 
 ## Development
 

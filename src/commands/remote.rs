@@ -56,7 +56,13 @@ pub fn exec_named(ctx: &Ctx, name: &str, command: Vec<String>) -> Result<i32> {
         .arg(remote_command)
         .status()
         .context("failed to spawn ssh")?;
-    Ok(exit_code(&status))
+    let code = exit_code(&status);
+    if code == 255 {
+        ui::warn(format!(
+            "ssh could not run the command — install the sandbox key first: vmcrate keyinstall {name}"
+        ));
+    }
+    Ok(code)
 }
 
 /// `keyinstall <name>` — install the public key into the guest (once, after create+up).

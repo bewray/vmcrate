@@ -12,7 +12,7 @@ use anyhow::{Result, anyhow};
 use jiff::ToSpan;
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use tracing_subscriber::Layer;
@@ -74,7 +74,10 @@ where
 /// A failure here only degrades logging — callers warn and continue.
 pub fn init(verbose: u8, quiet: bool, state_dir: &Path) -> Result<()> {
     let log_dir = state_dir.join("logs");
-    fs::create_dir_all(&log_dir)?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&log_dir)?;
     prune_logs(&log_dir, LOG_RETENTION_DAYS)?;
 
     // The audit trail matters more than the debug stream: enable it first.
@@ -153,6 +156,9 @@ pub fn event(kind: &str, subject: &str, fields: &[(&str, &str)]) {
 }
 
 /// The pure worker behind `event` — testable against a temp file.
+const EVENTS_MAX_BYTES: u64 = 8 * 1024 * 1024;
+static EVENTS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn append_event_line(
     path: &Path,
     kind: &str,
@@ -174,14 +180,42 @@ pub fn append_event_line(
         object.insert((*key).into(), crate::secrets::redact(value).into());
     }
     let line = serde_json::to_string(&object)?;
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(path)?;
-    file.write_all(line.as_bytes())?;
-    file.write_all(b"\n")?;
+    let _guard = EVENTS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if fs::metadata(path).is_ok_and(|metadata| metadata.len() > EVENTS_MAX_BYTES) {
+        let rotated = path.with_extension("jsonl.1");
+        let _ = fs::remove_file(&rotated);
+        let _ = fs::rename(path, &rotated);
+    }
+    let mut options = fs::OpenOptions::new();
+    options.create(true).append(true).mode(0o600);
+    options.custom_flags(libc::O_NOFOLLOW);
+    let mut file = options.open(path)?;
+    let mut payload = line.into_bytes();
+    payload.push(b'\n');
+    file.write_all(&payload)?;
     Ok(())
+}
+
+/// Read at most `max_bytes` from the end of a log, dropping a partial first
+/// line. Keeps `events`/`tui` bounded on large streams.
+pub fn read_tail(path: &Path, max_bytes: u64) -> Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let start = len.saturating_sub(max_bytes);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes).read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    if start == 0 {
+        return Ok(text);
+    }
+    Ok(match text.find('\n') {
+        Some(pos) => text[pos + 1..].to_string(),
+        None => String::new(),
+    })
 }
 
 /// Redacted, collapsed to a single line — audit lines must be greppable.

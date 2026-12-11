@@ -36,7 +36,7 @@ pub enum Cmd {
     /// clone the base image into a new VM
     #[command(visible_alias = "new")]
     Create {
-        name: Option<String>,
+        name: String,
         /// Backend for this VM (tart or vetu/microvm; openvmm is reserved)
         #[arg(long, value_name = "BACKEND")]
         backend: Option<String>,
@@ -49,9 +49,10 @@ pub enum Cmd {
             help = "Guest OS (config default_os; defaults to macos on Tart, linux on vetu)"
         )]
         os: Option<String>,
-        /// guest SSH credentials
+        /// Guest SSH user (default: admin)
         #[arg(long)]
         user: Option<String>,
+        /// Guest SSH password (default: admin); visible in shell history and ps — prefer the default or config
         #[arg(long)]
         pass: Option<String>,
         #[arg(long, help = "vCPU count (config default_cpu; built-in default: 4)")]
@@ -143,7 +144,7 @@ pub enum Cmd {
     },
     /// remove the VM and its metadata (docker rm)
     Rm {
-        name: Option<String>,
+        name: String,
         /// skip the confirmation prompt
         #[arg(short = 'f', long)]
         force: bool,

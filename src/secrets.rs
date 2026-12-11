@@ -32,8 +32,10 @@ pub fn redact(text: &str) -> Cow<'_, str> {
     let Ok(set) = REGISTRY.lock() else {
         return Cow::Borrowed(text);
     };
+    let mut values: Vec<&String> = set.iter().collect();
+    values.sort_by_key(|value| std::cmp::Reverse(value.len()));
     let mut out: Option<String> = None;
-    for value in &*set {
+    for value in values {
         let haystack = out.as_deref().unwrap_or(text);
         if haystack.contains(value.as_str()) {
             out = Some(haystack.replace(value.as_str(), "***"));
@@ -144,7 +146,7 @@ pub fn push(cfg: &Config, state: &State, vm: &str, only: Option<&str>) -> Result
             }
             if !state.secret_file(vm, k).is_file() {
                 bail!(
-                    "secret '{k}' is not stored on the host — set it first: vmcrate secret set {vm} {k}"
+                    "secret '{k}' is not stored on the host — set it first: vmcrate secret {vm} set {k}"
                 );
             }
             vec![k.to_string()]
@@ -153,7 +155,7 @@ pub fn push(cfg: &Config, state: &State, vm: &str, only: Option<&str>) -> Result
     };
     if names.is_empty() {
         bail!(
-            "no secrets stored for '{vm}' — set one: vmcrate secret set {vm} NAME (value on stdin)"
+            "no secrets stored for '{vm}' — set one: vmcrate secret {vm} set NAME (value on stdin)"
         );
     }
     let dir = crate::platform::guest_secrets_dir();

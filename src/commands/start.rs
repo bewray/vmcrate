@@ -72,6 +72,7 @@ pub fn run_named(ctx: &Ctx, name: &str, gui: bool) -> Result<i32> {
         if m.host.is_empty() {
             continue;
         }
+        crate::security::check_mount_alias(&m.alias)?;
         crate::security::check_mount(cfg, Path::new(&m.host), &m.flags)?;
     }
 
@@ -129,6 +130,9 @@ pub fn run_named(ctx: &Ctx, name: &str, gui: bool) -> Result<i32> {
         "start.running_with_ip",
         &[("name", &name), ("ip", &ip)],
     ));
+    if !mounts.is_empty() {
+        ui::info(format!("guest mount root: {}", guest.mount_root()));
+    }
     logging::audit("vm_started", &name, &format!("ip={ip}"));
 
     // Tart exposes Linux shares through one virtio-fs device tagged

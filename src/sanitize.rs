@@ -16,6 +16,7 @@ use std::process::Command;
 /// Refresh one sanitized mount copy: `rsync -a --delete` with anchored
 /// exclusions for every secret found.
 pub fn sync_mount(cfg: &Config, state: &State, name: &str, m: &Mount) -> Result<()> {
+    crate::security::check_mount_alias(&m.alias)?;
     let dst = state.sync_dir(name, &m.alias);
     std::fs::create_dir_all(&dst)
         .with_context(|| format!("cannot create the copy directory {}", dst.display()))?;
@@ -32,6 +33,7 @@ pub fn sync_mount(cfg: &Config, state: &State, name: &str, m: &Mount) -> Result<
         }
         cmd.args(["--exclude", &format!("/{}", rel.display())]);
     }
+    cmd.arg("--");
     cmd.arg(format!("{}/", m.host.trim_end_matches('/')));
     cmd.arg(&dst);
 

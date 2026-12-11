@@ -10,3 +10,11 @@ pub fn info(msg: impl std::fmt::Display) {
 pub fn warn(msg: impl std::fmt::Display) {
     eprintln!("[vmcrate] WARNING: {msg}");
 }
+
+/// Strip terminal control characters from guest-controlled text before
+/// printing it to the operator terminal.
+pub fn display_safe(text: &str) -> String {
+    text.chars()
+        .filter(|c| *c == '\n' || *c == '\t' || !c.is_control())
+        .collect()
+}

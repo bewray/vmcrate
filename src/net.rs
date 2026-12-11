@@ -134,6 +134,9 @@ fn ssh_read(cfg: &Config, state: &State, vm: &str, remote: &str) -> Result<Strin
             out.status
         );
     }
+    if out.stdout.len() > 1024 * 1024 {
+        bail!("guest output for '{remote}' exceeded the 1 MiB cap");
+    }
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 

@@ -513,7 +513,7 @@ fn post_up(
     for secret in &spec.secrets {
         if !ctx.state.secret_file(name, secret).is_file() {
             ui::warn(format!(
-                "compose: secret '{secret}' is not stored on the host — skipped (vmcrate secret set {name} {secret})"
+                "compose: secret '{secret}' is not stored on the host — skipped (vmcrate secret {name} set {secret})"
             ));
             continue;
         }

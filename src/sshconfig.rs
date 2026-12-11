@@ -56,6 +56,7 @@ pub fn rebuild_in(home: &Path, state: &State) -> Result<bool> {
             continue;
         }
         let user = kv.get("SSH_USER").map(String::as_str).unwrap_or("admin");
+        crate::security::check_ssh_user(user)?;
         entries.push(entry_text(
             &name,
             ip,

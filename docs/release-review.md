@@ -1,4 +1,4 @@
-# Release review: 0.3.0-beta.3
+# Release review: 0.3.0-beta.4
 
 Review date: 2026-12-11. Scope: the uncommitted working tree on
 `feature/platform-layer-ci` after the security, concurrency, backend and CLI
@@ -27,6 +27,15 @@ validation. Existing workspace changes were preserved.
 | P3 | `src/commands/oauth.rs` | `oauth list` shows refresh availability; `logout` warns when the provider has no revocation endpoint. |
 | P2 | `src/commands/start.rs` | Linux guests never received Tart's virtio-fs share; `start` now mounts the `com.apple.virtio-fs.automount` tag at `/mnt/shared` and warns with the manual command on failure. |
 | P2 | `src/ctx.rs` | Exact compose-prefixed names were re-prefixed, breaking `net pair`; an existing exact metadata file now wins. |
+| P2 | `src/security.rs` | The whole state directory is now a mount hard-deny (not only `secrets/`/`oauth/`), with component-boundary matching. |
+| P2 | `src/state.rs`, `src/sshconfig.rs` | `SSH_USER` is validated at the conf-read boundary and in the generated SSH config, closing OpenSSH option injection from stale metadata. |
+| P2 | `src/compose.rs` | Compose `settings.prefix` is validated, closing path traversal in `compose down/stop/logs`. |
+| P2 | `src/commands/start.rs`, `src/sanitize.rs` | Mount aliases from `.mounts` are revalidated at start/sync; rsync gets an option terminator. |
+| P2 | `src/network_policy.rs`, `src/logging.rs` | Egress events are written per decision (not per 10 ms re-check), the stream is rotated/capped, and reads are bounded. |
+| P3 | `src/api.rs`, `src/secrets.rs` | Backend IPs are parsed as `IpAddr`; redaction replaces longer secrets first; policy persist failures roll back in memory. |
+| P3 | `src/state.rs`, `src/logging.rs`, `src/backends/tart.rs`, `src/provision.rs` | State/log dirs are `0700`; VM console and provision logs are `0600`. |
+| P3 | `src/commands/logs.rs`, `src/commands/tui.rs`, `src/ui.rs` | Guest-controlled log text is stripped of terminal control characters. |
+| P3 | `USER_CASES.md`, `README.md`, `wiki/*` | Executable user cases, guest mount paths, monitoring, install verification, and corrected OAuth/compose guidance. |
 
 ## Final validation
 

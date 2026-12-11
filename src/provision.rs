@@ -159,9 +159,11 @@ pub fn step_selected(step: &Step, only: Option<&str>) -> bool {
 
 /// Append a chunk to the provision log (0o600 — output may echo secrets).
 fn append_log(state: &State, vm: &str, chunk: &str) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
     let mut f = fs::OpenOptions::new()
         .create(true)
         .append(true)
+        .mode(0o600)
         .open(state.provision_log(vm))?;
     f.write_all(chunk.as_bytes())?;
     Ok(())

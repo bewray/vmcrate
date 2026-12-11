@@ -26,9 +26,13 @@ pub fn run(ctx: &Ctx, raw_name: &str) -> Result<i32> {
     println!("vm:      {name}");
     println!("os:      {os}");
     println!("image:   {image}");
-    println!("state:   {}", if state.is_empty() { "-" } else { &state });
+    if state.is_empty() {
+        println!("state:   missing (run: vmcrate doctor --name {name})");
+    } else {
+        println!("state:   {state}");
+    }
     println!("ip:      {}", if ip.is_empty() { "-" } else { &ip });
-    println!("cpu/mem: {cpu} / {mem}MB");
+    println!("cpu/mem: {cpu} / {mem}MiB");
     println!("disk:    {disk}GB");
     println!("ssh:     {ssh_user}@{name} (key: sandbox identity)");
     println!(
@@ -52,6 +56,10 @@ pub fn run(ctx: &Ctx, raw_name: &str) -> Result<i32> {
     if mounts.is_empty() {
         println!("mounts:  none");
     } else {
+        let guest = crate::platform::validate_guest_os(&os).ok();
+        if let Some(guest) = &guest {
+            println!("guest mount root: {}", guest.mount_root());
+        }
         println!("mounts:");
         for m in mounts {
             let flags = if m.flags.is_empty() {
@@ -59,7 +67,16 @@ pub fn run(ctx: &Ctx, raw_name: &str) -> Result<i32> {
             } else {
                 format!(" ({})", m.flags)
             };
-            println!("  - {} -> {}{}", m.alias, m.host, flags);
+            match &guest {
+                Some(guest) => println!(
+                    "  - {} -> {}{}  (guest: {})",
+                    m.alias,
+                    m.host,
+                    flags,
+                    guest.guest_mount_path(&m.alias)
+                ),
+                None => println!("  - {} -> {}{}", m.alias, m.host, flags),
+            }
         }
     }
 

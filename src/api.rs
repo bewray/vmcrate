@@ -183,12 +183,19 @@ pub fn vm_running(cfg: &Config, name: &str) -> bool {
 
 /// The VM IP, or None while unknown/unavailable.
 pub fn vm_ip(cfg: &Config, name: &str) -> Option<String> {
-    vm_backend(cfg, name).ok()?.ip(cfg, name)
+    let raw = vm_backend(cfg, name).ok()?.ip(cfg, name)?;
+    let address: std::net::IpAddr = raw.trim().parse().ok()?;
+    Some(address.to_string())
 }
 
 /// The VM must be running and have an IP; returns the IP.
 pub fn require_running(cfg: &Config, name: &str) -> Result<String> {
-    vm_backend(cfg, name)?.require_running(cfg, name)
+    let raw = vm_backend(cfg, name)?.require_running(cfg, name)?;
+    let address: std::net::IpAddr = raw
+        .trim()
+        .parse()
+        .map_err(|_| anyhow::anyhow!("backend returned an invalid IP address"))?;
+    Ok(address.to_string())
 }
 
 /// Download a base image into the local cache.

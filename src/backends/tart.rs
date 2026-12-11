@@ -263,11 +263,13 @@ impl Backend for TartBackend {
     /// pid lands in the .pid file. The parent never waits, so the child is
     /// re-parented on exit — no zombies.
     fn run_detached(&self, cfg: &Config, args: &[String], log_file: &Path) -> Result<u32> {
+        use std::os::unix::fs::OpenOptionsExt;
         use std::os::unix::process::CommandExt;
         let log = fs::OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(true)
+            .mode(0o600)
             .open(log_file)
             .with_context(|| format!("cannot open the log file {}", log_file.display()))?;
         let stderr = log.try_clone().context("failed to clone the log handle")?;

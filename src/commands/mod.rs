@@ -210,11 +210,7 @@ fn dispatch_journaled(ctx: &Ctx, cmd: Cmd) -> Result<i32> {
 fn journal_intent(ctx: &Ctx, cmd: &Cmd) -> Result<Option<JournalIntent>> {
     use crate::cli::Cmd;
     let descriptor = match cmd {
-        Cmd::Create {
-            name: Some(name),
-            backend,
-            ..
-        } => {
+        Cmd::Create { name, backend, .. } => {
             let name = ctx.normalize_name(name)?;
             let kind = match backend.as_deref() {
                 Some(raw) => crate::backends::BackendKind::parse(raw)
@@ -238,9 +234,7 @@ fn journal_intent(ctx: &Ctx, cmd: &Cmd) -> Result<Option<JournalIntent>> {
             ctx.normalize_name(name)?,
             ctx.config_for_vm(&ctx.normalize_name(name)?)?.backend,
         )),
-        Cmd::Rm {
-            name: Some(name), ..
-        } => Some((
+        Cmd::Rm { name, .. } => Some((
             JournalAction::Remove,
             ctx.normalize_name(name)?,
             ctx.config_for_vm(&ctx.normalize_name(name)?)?.backend,
@@ -261,14 +255,11 @@ fn operation_lock_plan(ctx: &Ctx, cmd: &Cmd) -> Result<Option<(AdmissionMode, Ve
         // Creation and image building can mutate shared Tart/OCI image state
         // as well as VM metadata. Serialize these against all cooperating VM
         // operations until their complete write set has a narrower contract.
-        Cmd::Create {
-            name: Some(name), ..
-        } => {
+        Cmd::Create { name, .. } => {
             let mut plan = exclusive();
             plan.1.push(ctx.normalize_name(name)?);
             Some(plan)
         }
-        Cmd::Create { name: None, .. } => None,
         Cmd::Build { .. } | Cmd::Pull { .. } => Some(exclusive()),
 
         Cmd::Start { name, .. }
@@ -279,10 +270,7 @@ fn operation_lock_plan(ctx: &Ctx, cmd: &Cmd) -> Result<Option<(AdmissionMode, Ve
             crate::cli::PolicyAction::Allow { name, .. }
             | crate::cli::PolicyAction::Revoke { name, .. } => name,
         })?),
-        Cmd::Rm {
-            name: Some(name), ..
-        } => Some(per_vm(name)?),
-        Cmd::Rm { name: None, .. } => None,
+        Cmd::Rm { name, .. } => Some(per_vm(name)?),
         Cmd::Mount {
             name,
             action: Some(MountAction::Add { .. } | MountAction::Remove { .. }),
@@ -346,7 +334,7 @@ fn dispatch_unlocked(ctx: &Ctx, cmd: Cmd) -> Result<i32> {
         } => create::run(
             ctx,
             create::CreateOpts {
-                name,
+                name: Some(name),
                 backend: backend
                     .map(|value| {
                         crate::backends::BackendKind::parse(&value)
@@ -400,7 +388,7 @@ fn dispatch_unlocked(ctx: &Ctx, cmd: Cmd) -> Result<i32> {
             gui,
             headless,
         } => restart::run(ctx, &name, gui, headless),
-        Cmd::Rm { name, force } => lifecycle::rm(ctx, name, force),
+        Cmd::Rm { name, force } => lifecycle::rm(ctx, Some(name), force),
         Cmd::Logs { name } => logs::run(ctx, &name),
         Cmd::Tui => tui::run(ctx),
         Cmd::Events {

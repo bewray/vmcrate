@@ -31,7 +31,7 @@ DEFAULT_DIR="/usr/local/bin"
 mode="install"; want_user=0; no_build=0; replace=0; src=""; dest=""
 
 usage() {
-  sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do
@@ -79,7 +79,7 @@ else
   else
     # a reinstall must pick up the new version: always rebuild
     echo "==> building (cargo build --release)"
-    (cd "$REPO_ROOT" && cargo build --release)
+    (cd "$REPO_ROOT" && cargo build --release --locked)
     [ -x "$SRC_DEFAULT" ] || { echo "build did not produce $SRC_DEFAULT" >&2; exit 1; }
   fi
   src="$SRC_DEFAULT"

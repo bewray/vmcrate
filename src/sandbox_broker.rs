@@ -1004,7 +1004,7 @@ fn network_worker_with<R, C>(
             if policy
                 .read()
                 .map_err(|_| anyhow::anyhow!("broker policy lock poisoned"))?
-                .authorize(&grant.id, &host, port)
+                .authorize_quiet(&grant.id, &host, port)
                 .is_err()
             {
                 break;

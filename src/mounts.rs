@@ -182,8 +182,10 @@ mod tests {
             crate::testutil::TempDir::new(&Path::new(&base).join("Dev"), "vmcrate-mounts-alias");
         let a = dir.join("projA");
         let b = dir.join("projB");
+        let state_dir = dir.join("state");
         std::fs::create_dir_all(&a).unwrap();
         std::fs::create_dir_all(&b).unwrap();
+        std::fs::create_dir_all(&state_dir).unwrap();
         let cfg = crate::config::Config {
             tart_bin: "tart".into(),
             vetu_bin: "vetu".into(),
@@ -206,10 +208,10 @@ mod tests {
             secret_policy: crate::config::SecretPolicy::Deny,
             secret_scan_depth: 4,
             ssh_config_sync: false,
-            state_dir: dir.path().to_path_buf(),
+            state_dir: state_dir.clone(),
             oauth_raw: std::collections::BTreeMap::new(),
         };
-        let state = State::new(dir.path());
+        let state = State::new(&state_dir);
         crate::mounts::add_mount(&cfg, &state, "vm", a.to_str().unwrap(), Some("work"), "")
             .unwrap();
         // same host + same alias is an update, not a conflict

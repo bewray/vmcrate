@@ -246,6 +246,9 @@ impl Compose {
 
     /// Sanity checks: unique names, known references, parseable OS values.
     pub fn validate(&self) -> Result<()> {
+        if let Some(prefix) = &self.prefix {
+            validate_prefix(prefix)?;
+        }
         let mut seen = BTreeMap::new();
         for spec in &self.vms {
             if spec.name.is_empty() {
@@ -341,6 +344,21 @@ impl Compose {
         }
         Ok(levels)
     }
+}
+
+fn validate_prefix(prefix: &str) -> Result<()> {
+    if prefix.is_empty() {
+        return Ok(());
+    }
+    let unsafe_char = prefix
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '/' | '\\'));
+    if unsafe_char || prefix.contains("..") || prefix.starts_with(['.', '-']) {
+        bail!(
+            "settings.prefix '{prefix}' is unsafe: use letters, digits, '_', '-', '.' (no '/', '..', spaces or quotes)"
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

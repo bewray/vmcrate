@@ -24,7 +24,7 @@ pub fn run_named(ctx: &Ctx, name: &str) -> Result<i32> {
     let lines: Vec<&str> = src.lines().collect();
     let skip = lines.len().saturating_sub(TAIL_LINES);
     for l in &lines[skip..] {
-        println!("{l}");
+        println!("{}", crate::ui::display_safe(l));
     }
     Ok(0)
 }

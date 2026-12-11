@@ -7,7 +7,6 @@
 
 use crate::ctx::Ctx;
 use anyhow::{Context, Result, bail};
-use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// One parsed event line from `logs/events.jsonl`.
@@ -31,17 +30,21 @@ pub fn run(
     limit: usize,
     json: bool,
 ) -> Result<i32> {
+    if limit == 0 {
+        bail!("--limit must be at least 1");
+    }
+    let since_secs = since.as_deref().map(parse_since).transpose()?;
     let path = ctx.state.dir.join("logs").join("events.jsonl");
     if !path.is_file() {
+        eprintln!("no events recorded yet (expected {})", path.display());
         return Ok(0);
     }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or(0);
-    let since_secs = since.as_deref().map(parse_since).transpose()?;
-    let source =
-        fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+    let source = crate::logging::read_tail(&path, 4 * 1024 * 1024)
+        .with_context(|| format!("cannot read {}", path.display()))?;
     let mut matched: Vec<EventRecord> = Vec::new();
     for line in source.lines() {
         let Some(record) = parse_event(line) else {

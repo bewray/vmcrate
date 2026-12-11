@@ -159,7 +159,8 @@ pub fn is_mount_allowed(cfg: &Config, raw: &Path) -> Result<()> {
         (&secrets_root, "the secrets storage"),
         (&oauth_root, "the OAuth token store"),
     ] {
-        if ps.starts_with(root.to_string_lossy().as_ref()) {
+        let rs = root.to_string_lossy().to_string();
+        if ps == rs || ps.starts_with(format!("{rs}/").as_str()) {
             ui::warn(format!("path '{ps}' is inside {label} — denied"));
             crate::logging::audit(
                 "mount_denied",
@@ -174,6 +175,18 @@ pub fn is_mount_allowed(cfg: &Config, raw: &Path) -> Result<()> {
                 "mounting '{ps}' is forbidden by the security policy"
             ));
         }
+    }
+
+    let state_root = fs::canonicalize(&cfg.state_dir).unwrap_or_else(|_| cfg.state_dir.clone());
+    let state_root = state_root.to_string_lossy().to_string();
+    if ps == state_root || ps.starts_with(format!("{state_root}/").as_str()) {
+        ui::warn(format!(
+            "path '{ps}' is inside the vmcrate state directory — denied"
+        ));
+        crate::logging::audit("mount_denied", &ps, "state directory");
+        return Err(anyhow!(
+            "mounting '{ps}' is forbidden by the security policy"
+        ));
     }
 
     // allowed only from the whitelist

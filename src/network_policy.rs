@@ -9,10 +9,10 @@
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -119,8 +119,11 @@ impl PolicyState {
             .inner
             .lock()
             .map_err(|_| anyhow!("network policy lock poisoned"))?;
-        state.grants.insert(id, grant.clone());
-        self.persist(&state)?;
+        state.grants.insert(id.clone(), grant.clone());
+        if let Err(error) = self.persist(&state) {
+            state.grants.remove(&id);
+            return Err(error);
+        }
         Ok(grant)
     }
 
@@ -132,7 +135,12 @@ impl PolicyState {
             .lock()
             .map_err(|_| anyhow!("network policy lock poisoned"))?;
         let removed = state.grants.remove(id);
-        self.persist(&state)?;
+        if let Err(error) = self.persist(&state) {
+            if let Some(grant) = removed.clone() {
+                state.grants.insert(id.to_string(), grant);
+            }
+            return Err(error);
+        }
         Ok(removed)
     }
 
@@ -158,24 +166,7 @@ impl PolicyState {
 
     pub fn authorize(&self, grant_id: &str, host: &str, port: u16) -> Result<NetworkGrant> {
         let subject = format!("{host}:{port}");
-        let result = (|| -> Result<NetworkGrant> {
-            let host = canonical_hostname(host)?;
-            let state = self
-                .inner
-                .lock()
-                .map_err(|_| anyhow!("network policy lock poisoned"))?;
-            let grant = state
-                .grants
-                .get(grant_id)
-                .ok_or_else(|| anyhow!("network destination is not granted"))?;
-            if grant.expires_unix <= unix_now()? {
-                bail!("network grant expired");
-            }
-            if grant.hostname != host || grant.port != port {
-                bail!("network destination does not match grant");
-            }
-            Ok(grant.clone())
-        })();
+        let result = self.authorize_quiet(grant_id, host, port);
         match &result {
             Ok(_) => crate::logging::event(
                 "egress",
@@ -189,6 +180,27 @@ impl PolicyState {
             ),
         }
         result
+    }
+
+    /// Same check as [`authorize`] without emitting an event. The broker's
+    /// 10 ms liveness re-check must not flood the event stream.
+    pub fn authorize_quiet(&self, grant_id: &str, host: &str, port: u16) -> Result<NetworkGrant> {
+        let host = canonical_hostname(host)?;
+        let state = self
+            .inner
+            .lock()
+            .map_err(|_| anyhow!("network policy lock poisoned"))?;
+        let grant = state
+            .grants
+            .get(grant_id)
+            .ok_or_else(|| anyhow!("network destination is not granted"))?;
+        if grant.expires_unix <= unix_now()? {
+            bail!("network grant expired");
+        }
+        if grant.hostname != host || grant.port != port {
+            bail!("network destination does not match grant");
+        }
+        Ok(grant.clone())
     }
 
     /// Select a host-side grant by destination; the guest cannot choose a
@@ -264,19 +276,7 @@ impl PolicyState {
             }
         }
         let bytes = serde_json::to_vec_pretty(file)?;
-        let tmp = path.with_extension("tmp");
-        let mut out = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        use std::io::Write;
-        out.write_all(&bytes)?;
-        out.sync_all()?;
-        fs::rename(tmp, path)?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-        Ok(())
+        crate::fsx::write_bytes_atomic(path, &bytes, 0o600)
     }
 }
 

@@ -6,6 +6,26 @@ mod logging {
     pub fn event(_kind: &str, _subject: &str, _fields: &[(&str, &str)]) {}
 }
 
+// The source module is compiled directly here; its hardened atomic writer is
+// provided by the library crate in the real build.
+mod fsx {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Path;
+
+    pub fn write_bytes_atomic(path: &Path, content: &[u8], mode: u32) -> anyhow::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(mode)
+            .open(path)?;
+        file.write_all(content)?;
+        file.sync_all()?;
+        Ok(())
+    }
+}
+
 #[path = "../src/network_policy.rs"]
 mod network_policy;
 #[path = "../src/sandbox_broker.rs"]

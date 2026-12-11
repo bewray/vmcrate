@@ -38,7 +38,7 @@ pub fn run(ctx: &Ctx) -> Result<i32> {
         let os = ctx.state.conf_value(&name, "OS", &cfg.default_os)?;
         let mut st = match api::vm_state_checked(&cfg, &name) {
             Ok(Some(state)) => state,
-            Ok(None) => String::new(),
+            Ok(None) => "missing".to_string(),
             Err(error) => {
                 crate::ui::warn(format!("ps: cannot read the state of '{name}': {error:#}"));
                 "unknown".to_string()

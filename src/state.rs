@@ -72,8 +72,15 @@ impl State {
 
     /// Create the state dir and the logs dir (mkdir -p).
     pub fn ensure(&self) -> Result<()> {
-        fs::create_dir_all(&self.dir)?;
-        fs::create_dir_all(self.log_dir())?;
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.dir)?;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(self.log_dir())?;
         Ok(())
     }
 
@@ -240,11 +247,16 @@ impl State {
     pub fn conf_value(&self, name: &str, key: &str, default: &str) -> Result<String> {
         let conf = self.read_conf(name)?;
         let v = conf.get(key).map(String::as_str).unwrap_or("");
-        Ok(if v.is_empty() {
+        let value = if v.is_empty() {
             default.to_string()
         } else {
             v.to_string()
-        })
+        };
+        // Stale or hand-edited metadata must never reach an ssh/scp target.
+        if key == "SSH_USER" {
+            crate::security::check_ssh_user(&value)?;
+        }
+        Ok(value)
     }
 
     pub fn write_conf(&self, name: &str, kv: &BTreeMap<String, String>) -> Result<()> {

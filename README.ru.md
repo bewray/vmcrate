@@ -30,7 +30,7 @@
 
 OpenVMM зарезервирован для будущей интеграции. Имя распознаётся, но операции VM заблокированы до реализации и проверки контракта runtime и гостевого агента.
 
-Изменения беты и ограничения проверок: [0.3.0-beta.3](docs/releases/0.3.0-beta.3.md).
+Изменения беты и ограничения проверок: [0.3.0-beta.4](docs/releases/0.3.0-beta.4.md).
 
 ## Установка
 
@@ -39,6 +39,9 @@ OpenVMM зарезервирован для будущей интеграции.
 ```bash
 brew install openai/tools/tart
 scripts/install.sh --user
+hash -r
+command -v vmcrate && vmcrate --version      # ожидается vmcrate 0.3.0-beta.3
+cmp -s target/release/vmcrate "$(command -v vmcrate)" && echo "byte-identical"
 vmcrate init
 ```
 
@@ -101,9 +104,11 @@ vmcrate secret dev push --key NPM_TOKEN
 printf '%s' "$OPENAI_API_KEY" | vmcrate provider set openai-dev --kind openai --model MODEL_ID
 vmcrate provider set local-fixture --kind local --port 8765 --model MODEL_ID
 vmcrate provider list
+```
 
 `provider set --kind openai` отклоняет ввод с терминала и читает ограниченный по размеру ключ из pipe или перенаправленного файла. Локальный Responses-вариант не хранит ключ и обращается только к указанному loopback-порту. `provider list` никогда не показывает значения ключей. Подробнее — в [контракте провайдера и запуска](docs/sandbox/run-contract.md).
 
+```bash
 # Повторяемая настройка гостя
 vmcrate provision dev --script scripts/bootstrap.sh
 
@@ -114,11 +119,15 @@ vmcrate build -f Sandboxfile.yaml
 
 Полный список команд — в [справочнике CLI](wiki/cli.md), инструкции по задачам — в [вики](wiki/README.md).
 
+### Мониторинг
+
+`vmcrate events` ищет по структурированному JSONL-потоку (сейчас это решения `kind=egress`) с `--kind`, `--grep`, `--since 15m`, `--limit` и `--json`. `vmcrate tui` открывает живой дашборд: `q` — выход, `r` — обновление, `j`/`k` — навигация, `Enter` — лог выбранной VM, `a` — возврат к событиям. События привязаны к адресату, поэтому `--vm` фильтрует по тексту subject, а не по имени VM.
+
 ## Модель безопасности
 
 Маунты добавляются явно и должны находиться в `allowed_mount_roots` (по умолчанию `~/Dev`). Системные пути и хранилище секретов vmcrate запрещены. Файлы, похожие на секреты, запрещаются или вызывают предупреждение согласно `secret_policy`; `sanitize` исключает заданные шаблоны и передаёт копию только для чтения. Значения секретов не передаются в argv и не попадают в audit-лог. Подробнее: [маунты и безопасность](wiki/mounts-and-security.md), [секреты](wiki/secrets-and-oauth.md).
 
-SSH host keys закрепляются отдельно для каждой VM в `$STATE_DIR/ssh_known_hosts`; изменившийся ключ отклоняется, а `vmcrate rm` удаляет закрепление. Первое подключение использует OpenSSH `accept-new` и доверяет впервые полученному ключу, поэтому запускайте VM в доверенной сети хоста.
+SSH host keys закрепляются отдельно для каждой VM в `"${VMCRATE_STATE_DIR:-$HOME/.vmcrate}"/ssh_known_hosts`; изменившийся ключ отклоняется, а `vmcrate rm` удаляет закрепление. Первое подключение использует OpenSSH `accept-new` и доверяет впервые полученному ключу, поэтому запускайте VM в доверенной сети хоста.
 
 ### Доступ к Docker на хосте
 
@@ -126,7 +135,7 @@ Linux-VM может получить доступ к выбранному Docker
 
 ## Состояние и диагностика
 
-По умолчанию состояние хранится в `~/.vmcrate`; путь меняется через `VMCRATE_STATE_DIR`. `vmcrate doctor --name NAME` выполняет ограниченные по времени проверки backend-статуса и журнала операций одной VM только для чтения. Команда сообщает о незавершённом намерении, не определяя, выполняется ли операция сейчас или была прервана, и не исправляет состояние. Для диагностики также используйте `vmcrate info NAME`, `vmcrate logs NAME`, флаги `-v`/`-vv` и `RUST_LOG`. События безопасности находятся в `$STATE_DIR/logs/audit.log`. Подробнее: [контракт doctor](docs/sandbox/recovery-contract.md).
+По умолчанию состояние хранится в `~/.vmcrate`; путь меняется через `VMCRATE_STATE_DIR`. `vmcrate doctor --name NAME` выполняет ограниченные по времени проверки backend-статуса и журнала операций одной VM только для чтения. Команда сообщает о незавершённом намерении, не определяя, выполняется ли операция сейчас или была прервана, и не исправляет состояние. Для диагностики также используйте `vmcrate info NAME`, `vmcrate logs NAME`, флаги `-v`/`-vv` и `RUST_LOG`. События безопасности находятся в `"${VMCRATE_STATE_DIR:-$HOME/.vmcrate}"/logs/audit.log`. Подробнее: [контракт doctor](docs/sandbox/recovery-contract.md).
 
 ## Разработка
 

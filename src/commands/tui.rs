@@ -49,8 +49,9 @@ struct VmRow {
 struct App {
     rows: Vec<VmRow>,
     events: Vec<String>,
+    log_lines: Vec<String>,
+    log_vm: Option<String>,
     selected: usize,
-    filter: Option<String>,
     refreshed: Instant,
 }
 
@@ -65,7 +66,8 @@ pub fn run(ctx: &Ctx) -> Result<i32> {
         rows: Vec::new(),
         events: Vec::new(),
         selected: 0,
-        filter: None,
+        log_vm: None,
+        log_lines: Vec::new(),
         refreshed: Instant::now(),
     };
     app.refresh(ctx);
@@ -88,11 +90,11 @@ pub fn run(ctx: &Ctx) -> Result<i32> {
                         app.selected = app.selected.saturating_sub(1);
                     }
                     KeyCode::Enter => {
-                        app.filter = app.rows.get(app.selected).map(|row| row.name.clone());
+                        app.log_vm = app.rows.get(app.selected).map(|row| row.name.clone());
                         app.refresh(ctx);
                     }
                     KeyCode::Char('a') => {
-                        app.filter = None;
+                        app.log_vm = None;
                         app.refresh(ctx);
                     }
                     _ => {}
@@ -122,7 +124,11 @@ impl App {
         if self.selected >= self.rows.len() {
             self.selected = self.rows.len().saturating_sub(1);
         }
-        self.events = collect_events(ctx, self.filter.as_deref(), 60);
+        self.events = collect_events(ctx, 60);
+        self.log_lines = match &self.log_vm {
+            Some(vm) => read_log_tail(ctx, vm, 60),
+            None => Vec::new(),
+        };
         self.refreshed = Instant::now();
     }
 
@@ -137,13 +143,17 @@ impl App {
 
         write!(
             out,
-            "vmcrate {} — q quit · r refresh · j/k move · Enter filter · a all\r\n",
+            "vmcrate {} — q quit · r refresh · j/k move · Enter logs · a events\r\n",
             env!("CARGO_PKG_VERSION")
         )?;
+        let right_title = match &self.log_vm {
+            Some(vm) => format!("LOGS {vm}"),
+            None => "EVENTS".to_string(),
+        };
         let header = format!(
             "{:<lw$} {}",
             truncate("NAME / STATE / IP / MOUNTS", left_width),
-            truncate("EVENTS", right_width),
+            truncate(&right_title, right_width),
             lw = left_width
         );
         write!(out, "{header}\r\n")?;
@@ -162,7 +172,11 @@ impl App {
                     )
                 })
                 .unwrap_or_default();
-            let right = self.events.get(index).cloned().unwrap_or_default();
+            let right = if self.log_vm.is_some() {
+                self.log_lines.get(index).cloned().unwrap_or_default()
+            } else {
+                self.events.get(index).cloned().unwrap_or_default()
+            };
             let line = format!(
                 "{:<lw$} {}",
                 truncate(&left, left_width),
@@ -178,11 +192,14 @@ impl App {
             }
         }
 
+        let view = self
+            .log_vm
+            .as_deref()
+            .map(|vm| format!("logs {vm}"))
+            .unwrap_or_else(|| "events".to_string());
         let footer = format!(
-            "filter: {} · {} VM(s) · {} event(s) · refreshed {}",
-            self.filter.as_deref().unwrap_or("all"),
+            "view: {view} · {} VM(s) · refreshed {}",
             self.rows.len(),
-            self.events.len(),
             jiff::Zoned::now().strftime("%H:%M:%S")
         );
         write!(out, "{}\r\n", truncate(&footer, width))?;
@@ -229,7 +246,7 @@ fn collect_rows(ctx: &Ctx) -> Vec<VmRow> {
         .collect()
 }
 
-fn collect_events(ctx: &Ctx, filter: Option<&str>, limit: usize) -> Vec<String> {
+fn collect_events(ctx: &Ctx, limit: usize) -> Vec<String> {
     let path = ctx.state.dir.join("logs").join("events.jsonl");
     let Ok(source) = std::fs::read_to_string(&path) else {
         return Vec::new();
@@ -247,11 +264,6 @@ fn collect_events(ctx: &Ctx, filter: Option<&str>, limit: usize) -> Vec<String> 
             .get("subject")
             .and_then(|value| value.as_str())
             .unwrap_or("");
-        if let Some(filter) = filter
-            && !subject.contains(filter)
-        {
-            continue;
-        }
         let ts = value
             .get("ts")
             .and_then(|value| value.as_str())
@@ -265,6 +277,20 @@ fn collect_events(ctx: &Ctx, filter: Option<&str>, limit: usize) -> Vec<String> 
     }
     let start = lines.len().saturating_sub(limit);
     lines.into_iter().skip(start).collect()
+}
+
+/// Tail of one VM's run log, for the `Enter` view.
+fn read_log_tail(ctx: &Ctx, name: &str, limit: usize) -> Vec<String> {
+    let path = ctx.state.log_file(name);
+    let Ok(source) = crate::logging::read_tail(&path, 256 * 1024) else {
+        return vec![format!("(no run log at {})", path.display())];
+    };
+    let lines: Vec<&str> = source.lines().collect();
+    let start = lines.len().saturating_sub(limit);
+    lines[start..]
+        .iter()
+        .map(|line| crate::ui::display_safe(line))
+        .collect()
 }
 
 fn truncate(value: &str, width: usize) -> String {

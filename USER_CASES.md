@@ -1,232 +1,470 @@
 # User cases — vmcrate
 
-This file describes end-user workflows and records what has actually been run. Commands follow the current CLI (`vmcrate <command> --help` is authoritative). Live verification on macOS uses Tart; vetu live verification requires a Linux host.
+Executable end-to-end workflows for the current CLI. Each case lists
+prerequisites, exact commands, expected output, a verification step, one error
+path, and cleanup. `vmcrate <command> --help` is authoritative for flags.
 
-For source-grounded implementation details, see the [generated code wiki](openwiki/index.md); user and operator walkthroughs are in [wiki/](wiki/README.md).
+Version of this document: `0.3.0-beta.3`.
 
-## UC-01 — Give an agent an isolated development VM
+## Conventions
 
-**Host:** macOS + Tart, or Linux + vetu. **Guest:** supported by the selected backend.
+- **Names.** `vmcrate create dev` creates `sandbox-dev`; the `sandbox-` prefix
+  comes from `vm_name_prefix`. Every later command accepts the short name.
+  Compose creates exact project names (`myproj-dev`), and top-level commands
+  accept those exact names when the `.conf` exists.
+- **Guest mount root.** macOS guests see shares under
+  `/Volumes/My Shared Files/<alias>`; Linux guests under `/mnt/shared/<alias>`.
+  `start` prints the root, and Linux shares are mounted by `start`
+  (Tart's `com.apple.virtio-fs.automount` device is not auto-mounted).
+- **Shell syntax in `exec`.** Trailing arguments are literal POSIX-quoted argv.
+  Use `vmcrate exec dev sh -c 'cmd | cmd'` for pipes, `&&`, `~` expansion or
+  redirection.
+- **State dir.** The CLI reads `$VMCRATE_STATE_DIR`, defaulting to
+  `$HOME/.vmcrate`. `$STATE_DIR` is not an environment variable; use
+  `"${VMCRATE_STATE_DIR:-$HOME/.vmcrate}"` in scripts.
+- **Isolation.** For repeatable runs use a temporary HOME and state dir, and a
+  mount root under `~/Dev` (system zones such as `/tmp` are denied by policy):
+
+  ```bash
+  export HOME="$PWD/.live/home"
+  export VMCRATE_STATE_DIR="$PWD/.live/state"
+  export VMCRATE_ALLOWED_MOUNT_ROOTS="$PWD/.live"
+  mkdir -p "$HOME" "$VMCRATE_ALLOWED_MOUNT_ROOTS"
+  ```
+
+- **Prerequisites.** macOS: Tart 2.x, Rust toolchain from `rust-toolchain.toml`,
+  `ssh`, `scp`, `expect`, `rsync`. Linux: vetu, `/dev/kvm` access, the same
+  tools. Tart supports macOS and Linux guests; vetu supports Linux guests only.
+
+## UC-01 — Install, verify and init
+
+**Goal:** a verifiable install and a working backend identity.
+
+**Prerequisites:** repository checkout; Tart (macOS) or vetu (Linux).
+
+**Commands:**
 
 ```bash
+command -v tart && tart --version          # macOS; expect tart 2.x
+scripts/install.sh --user                  # builds with --locked, installs, verifies bytes
+hash -r
+command -v vmcrate                         # expect ~/.local/bin/vmcrate
+vmcrate --version                          # expect vmcrate 0.3.0-beta.3
+cmp -s target/release/vmcrate "$(command -v vmcrate)" && echo "byte-identical"
 vmcrate init
-vmcrate create agent --os macos --mount ~/Dev/myproj:work # on macOS/Tart
-# same thing through the convenience alias:
-vmcrate new agent --os macos --mount ~/Dev/myproj:work
-vmcrate start agent
-vmcrate keyinstall agent
-vmcrate exec agent uname -m
-vmcrate ssh agent
-vmcrate stop agent
-vmcrate rm agent -f
+vmcrate os list
 ```
 
-On Linux/vetu choose `--os linux` and omit host mounts (not supported by vetu). The guest sees only configured mounts; `~/.ssh/config` receives a managed host entry when SSH config sync is enabled.
+**Expected:** the installer prints `built from commit: <sha>`,
+`installed: … (vmcrate 0.3.0-beta.3)` and `verified: byte-identical copy`.
+`init` prints the backend version, the generated
+`…/.vmcrate/id_ed25519_sandbox`, the mount whitelist and the next-step hint.
 
-## UC-02 — Share source, read-only docs and a sanitized dependency
+**Verify:** `vmcrate --help | grep -E 'events|tui|new'` lists all three.
+
+**Error path:** `vmcrate create` without a name exits 2 with a clap
+`<NAME>` requirement (the name is mandatory).
+
+**Cleanup:** none; keep the state dir for the next cases.
+
+## UC-02 — First sandbox lifecycle
+
+**Goal:** create, boot, key-install, run a command, stop, restart and remove.
+
+**Prerequisites:** UC-01; a fixture directory.
+
+**Setup:**
 
 ```bash
-vmcrate mount agent add \
+mkdir -p ~/Dev/myproj && printf 'hello\n' > ~/Dev/myproj/README.md
+```
+
+**Commands:**
+
+```bash
+vmcrate create dev --os macos --mount ~/Dev/myproj:work
+vmcrate start dev
+vmcrate keyinstall dev
+vmcrate exec dev uname -m
+vmcrate exec dev test -f '/Volumes/My Shared Files/work/README.md' && echo MOUNT_OK
+vmcrate ip dev
+vmcrate stop dev
+vmcrate restart dev
+vmcrate ssh dev                 # interactive; Ctrl-D to leave
+vmcrate stop dev
+vmcrate rm dev -f
+```
+
+**Expected:** `create` prints `creating VM 'sandbox-dev'` and the guest path
+`/Volumes/My Shared Files/work`; `start` prints `VM 'sandbox-dev' is running,
+IP: …` and `guest mount root: /Volumes/My Shared Files`; `keyinstall` ends with
+`done. Verify with: vmcrate exec sandbox-dev 'echo ok'`; `uname -m` is `arm64`;
+`MOUNT_OK` is printed; `restart` stops and starts again; `rm -f` deletes the VM.
+
+**Error path:** `vmcrate exec dev true` before `keyinstall` exits 255 and now
+warns `install the sandbox key first: vmcrate keyinstall sandbox-dev`.
+
+**Cleanup:** `vmcrate rm dev -f`.
+
+**Linux guest variant:** create with `--os linux`; expect `start` to print
+`Linux shared folders mounted at /mnt/shared`; check
+`vmcrate exec dev test -f /mnt/shared/work/README.md`.
+
+## UC-03 — Mounts: read-write, read-only, sanitized
+
+**Goal:** share a project read-write, docs read-only, and a filtered copy.
+
+**Prerequisites:** UC-02 setup; `rsync` for sanitized mounts.
+
+**Setup:**
+
+```bash
+mkdir -p ~/Dev/myproj ~/Dev/docs ~/Dev/client-lib
+printf 'hello\n' > ~/Dev/myproj/README.md
+printf 'docs\n' > ~/Dev/docs/guide.md
+printf 'lib\n' > ~/Dev/client-lib/lib.txt
+printf 'SECRET=do-not-share\n' > ~/Dev/client-lib/.env
+```
+
+**Commands:**
+
+```bash
+vmcrate mount dev add \
   --path ~/Dev/myproj:work \
-  --path ~/Dev/myproj-docs:docs:ro \
+  --path ~/Dev/docs:docs:ro \
   --path ~/Dev/client-lib:lib:sanitize
-vmcrate mount agent list
-vmcrate stop agent && vmcrate start agent # apply changed mounts
-vmcrate sync agent                     # rebuild sanitized copies
-vmcrate mount agent remove --alias lib
+vmcrate mount dev list
+vmcrate stop dev && vmcrate start dev
+vmcrate sync dev
+vmcrate exec dev sh -c 'cat "/Volumes/My Shared Files/work/README.md"'
+vmcrate exec dev sh -c 'test -f "/Volumes/My Shared Files/lib/.env" || echo SANITIZED'
+vmcrate mount dev remove --alias lib
 ```
 
-The sanitized tree is a filtered copy, mounted read-only. It does not sync guest edits back. Mounts are revalidated on start. All source folders must be under `allowed_mount_roots` and pass the secret policy.
+**Expected:** `mount add` prints the guest path for each alias;
+`mount list` shows `HOST -> MOUNT NAME [FLAGS]` and the guest root; the mounted
+file is readable; the sanitized tree has no `.env`; `sync` rebuilds the copy;
+`mount remove` succeeds.
 
-## UC-03 — Deliver a project token without mounting `.env`
+**Error path:** `vmcrate mount dev add --path /etc:bad` exits 1 with
+`forbidden by the security policy`.
+
+**Cleanup:** `vmcrate rm dev -f`.
+
+## UC-04 — Secrets without mounting `.env`
+
+**Goal:** deliver a token and a key file into the guest with mode `600`.
+
+**Prerequisites:** a running VM with the key installed.
+
+**Commands:**
 
 ```bash
-printf '%s' "$NPM_TOKEN" | vmcrate secret agent set NPM_TOKEN
-vmcrate secret agent setf CLIENT_KEY ~/.ssh/id_ed25519_client
-vmcrate secret agent list
-vmcrate secret agent push --key NPM_TOKEN
-vmcrate exec agent 'stat -f %Lp ~/vmcrate-secrets/NPM_TOKEN' # macOS guest
-vmcrate secret agent rm NPM_TOKEN
-vmcrate secret agent wipe
+printf '%s' "$NPM_TOKEN" | vmcrate secret dev set NPM_TOKEN
+vmcrate secret dev setf CLIENT_KEY ~/.ssh/id_ed25519_client
+vmcrate secret dev list
+vmcrate secret dev push --key NPM_TOKEN
+vmcrate exec dev sh -c 'stat -f %Lp ~/vmcrate-secrets/NPM_TOKEN'   # macOS
+vmcrate exec dev sh -c 'stat -c %a ~/vmcrate-secrets/NPM_TOKEN'    # Linux
+vmcrate secret dev rm NPM_TOKEN
+vmcrate secret dev wipe
 ```
 
-`set` reads stdin; the value is not an argument. Host storage is mode 0600 and guest files are delivered over scp with mode 0600. Lists and audit records do not reveal values.
+**Expected:** `list` shows names and sizes only; `push` delivers over scp;
+the guest mode is `600`; `rm`/`wipe` remove the host and guest copies.
 
-## UC-04 — Bootstrap a guest repeatably
+**Error path:** `vmcrate secret dev push` on a stopped VM fails with a clear
+message and leaves the host copy intact.
+
+**Cleanup:** `vmcrate secret dev rm NPM_TOKEN; vmcrate secret dev wipe; vmcrate rm dev -f`.
+
+## UC-05 — Repeatable provisioning
+
+**Goal:** run ordered bootstrap scripts once, skip unchanged steps, re-run on
+demand.
+
+**Prerequisites:** a running VM; two scripts.
+
+**Setup:**
 
 ```bash
-vmcrate provision agent --script scripts/01-tools.sh --script scripts/02-project.sh
-vmcrate provision agent --script scripts/01-tools.sh --script scripts/02-project.sh # same hashes: skipped
-vmcrate provision agent --script scripts/02-project.sh --force --only 1
-vmcrate logs agent
+printf 'echo step-one\n' > ~/01.sh
+printf 'echo step-two\n' > ~/02.sh
 ```
 
-Steps run in order over SSH. Completion markers include a script hash; changed scripts run again. A failed step stops the sequence and does not receive a success marker.
+**Commands:**
 
-## UC-05 — Run a multi-VM project
+```bash
+vmcrate provision dev --script ~/01.sh --script ~/02.sh
+vmcrate provision dev --script ~/01.sh --script ~/02.sh   # skipped
+vmcrate provision dev --script ~/02.sh --force --only 2   # re-run step 2
+```
+
+**Expected:** the first run reports `2 step(s) executed`; the second reports
+`already done — skipped` for both; `--force --only 2` runs step 2 only.
+
+**Error path:** a script that exits non-zero stops the sequence and receives no
+success marker; the next run retries it.
+
+**Cleanup:** remove `~/.vmcrate/provisioned/dev` or `vmcrate rm dev -f`.
+
+## UC-06 — Resources and defaults
+
+**Goal:** per-VM CPU/RAM/disk overrides.
+
+**Commands:**
+
+```bash
+vmcrate create large --os linux --cpu 2 --memory 2048 --disk 20
+vmcrate info large
+vmcrate rm large -f
+```
+
+**Expected:** `info` shows `cpu/mem: 2 / 2048MB` and `disk: 20GB`.
+
+**Error path:** `vmcrate create bad --cpu 0` exits 1 with a positive-integer
+error.
+
+**Cleanup:** `vmcrate rm large -f`.
+
+## UC-07 — Compose project
+
+**Goal:** operate a multi-VM project with exact project names.
+
+**Setup (`vmcrate-compose.yaml`):**
 
 ```yaml
-# vmcrate-compose.yaml
 settings:
   prefix: myproj-
 vm:
-  - name: mac-builder
+  - name: builder
     os: macos
-    links: [linux-worker]
-  - name: linux-worker
+    links: [worker]
+  - name: worker
     os: linux
-    depends_on: [mac-builder]
+    depends_on: [builder]
 ```
+
+**Commands:**
 
 ```bash
 vmcrate compose config
 vmcrate compose pull
 vmcrate compose up
 vmcrate ps
-vmcrate compose exec mac-builder 'sw_vers'
-vmcrate compose logs mac-builder
+vmcrate compose exec builder sh -c 'sw_vers -productVersion'
+vmcrate compose logs builder
 vmcrate compose down
 ```
 
-A project uses one selected host backend. Tart on macOS supports macOS and Linux guests; vetu on Linux supports Linux guests. Do not assume per-VM host backends in one compose project. Images and optional features must be compatible with the selected backend.
+**Expected:** `compose config` prints the exact names `myproj-builder` and
+`myproj-worker`; `up` starts them in dependency order; `ps` lists both;
+`compose exec/logs` take **service** names (`builder`); `down` deletes both.
 
-## UC-06 — Resolve guest names and allow peer SSH
+**Error path:** `vmcrate start myproj-builder` works with the exact name;
+`vmcrate start builder` is a different (short) name and fails with a create
+hint.
 
-Declare `links: [linux-worker]` for the relevant compose service, then:
+**Cleanup:** `vmcrate compose down`.
+
+## UC-08 — Compose networking
+
+**Goal:** linked guests resolve each other and can pair SSH trust.
+
+**Prerequisites:** UC-07 with `links: [worker]`; both guests running.
+
+**Commands:**
 
 ```bash
 vmcrate compose up
 vmcrate compose net status
-vmcrate compose net sync # after guest IP changes
-vmcrate net pair myproj-mac-builder myproj-linux-worker
-vmcrate net unpair myproj-mac-builder myproj-linux-worker
+vmcrate compose net sync
+vmcrate exec myproj-builder sh -c 'grep -i worker /etc/hosts'
+vmcrate net pair myproj-builder myproj-worker
+vmcrate net unpair myproj-builder myproj-worker
+vmcrate compose down
 ```
 
-On Tart, linked sibling guests receive managed `/etc/hosts` entries such as `linux-worker.vmcrate.local`. `net pair A B` lets A SSH to B. The pairing private key stays on the host unless `--push-key` is explicitly used. This does not depend on nested virtualization; nested virtualization availability is a separate host/hypervisor capability. vmcrate does not configure bridge or guest routing for vetu, so managed peer networking is unavailable with vetu's default host-local network.
+**Expected:** `compose net sync` writes managed `/etc/hosts` entries such as
+`worker.vmcrate.local`; `net pair` authorizes a dedicated key on the peer.
 
-## UC-07 — Select the guest OS and image
+**Error path:** `vmcrate net pair` on a stopped VM fails with
+`is not running — pair after compose up`.
 
-```bash
-vmcrate os list
-vmcrate create linux-worker --os linux
-vmcrate info linux-worker
-```
+**Cleanup:** `vmcrate compose down`.
 
-The selected OS determines the per-OS default image. On macOS/Tart both macOS and Linux guests are supported. On Linux/vetu only Linux guests are supported. Windows is reserved and rejected.
+## UC-09 — Build a reusable image
 
-## UC-08 — Diagnose a failed start, mount or secret delivery
+**Goal:** build a stopped image from a Sandboxfile and clone it.
 
-```bash
-vmcrate -v start agent
-vmcrate info agent
-vmcrate logs agent
-tail -50 "$VMCRATE_STATE_DIR/logs/audit.log"
-```
-
-Use `-vv` for trace; `RUST_LOG` overrides CLI verbosity. Application logs are under `$STATE_DIR/logs/`; each VM has hypervisor output and a provision log. The audit log records security and lifecycle events without secret values. `start` waits for DHCP IP; password-based SSH operations also wait for port 22 because a guest can receive an IP before sshd is ready.
-
-## UC-09 — Build a reusable VM image
+**Setup (`Sandboxfile.yaml`):**
 
 ```yaml
-# Sandboxfile.yaml
 from: ghcr.io/cirruslabs/ubuntu:latest
 tag: myproj-base
 os: linux
 run:
-  - scripts/01-tools.sh
   - echo ready > /tmp/myproj-ready
 ```
+
+**Commands:**
 
 ```bash
 vmcrate build -f Sandboxfile.yaml
 vmcrate create worker --image myproj-base --os linux
+vmcrate rm worker -f
+vmcrate rm myproj-base -f
 ```
 
-The builder clones the base, starts it, waits for SSH, installs the sandbox key, runs recipe steps and stops the resulting VM. The stopped VM is the reusable image. Remove an existing tag before rebuilding it. Compose can build on demand with `build:`.
+**Expected:** the build starts the base, installs the key, runs the steps and
+stops the VM; the tag is reusable; rebuilding an existing tag fails clearly.
 
-## UC-10 — Share a compose file with local `.env` values
+**Error path:** `vmcrate build -f Sandboxfile.yaml` twice without removing the
+tag exits 1 with a tag-collision message.
+
+**Cleanup:** `vmcrate rm myproj-base -f`.
+
+## UC-10 — Compose `.env` interpolation
+
+**Goal:** share composition values without committing them.
+
+**Setup (`.env` next to the compose file):**
 
 ```dotenv
-# .env (do not commit)
 PREFIX=dev-
 SRC_DIR=/Users/me/Dev/project
 ```
 
-```yaml
-settings:
-  prefix: ${PREFIX:-sandbox-}
-vm:
-  - name: app
-    os: macos
-    mounts: ["${SRC_DIR}:work"]
-```
+and `prefix: ${PREFIX:-sandbox-}` in the compose file.
+
+**Commands:**
 
 ```bash
 vmcrate compose config
-vmcrate compose up
 ```
 
-Precedence is shell environment → `.env` → default. `${VAR:?message}` fails if a required value is missing. `compose config` prints interpolated values, so do not place secrets in `.env`; use `secret`/`oauth` commands.
+**Expected:** the effective prefix is `dev-`; shell environment wins over
+`.env`, which wins over the default.
 
-## UC-11 — Set VM resources with defaults or per-VM flags
+**Error path:** `${REQUIRED:?set REQUIRED}` with no value exits 1 with the
+custom message.
 
-Set global defaults in `~/.config/vmcrate/config.toml`:
+**Cleanup:** delete `.env` from any shared checkout (never commit it).
+
+## UC-11 — Monitoring: events and the TUI
+
+**Goal:** inspect guest/egress activity and watch VMs live.
+
+**Prerequisites:** at least one egress decision (an agent run or a policy
+grant/deny) has been recorded, or a synthetic `events.jsonl`.
+
+**Commands:**
+
+```bash
+vmcrate events
+vmcrate events --kind egress --since 15m
+vmcrate events --grep denied --json
+vmcrate events --limit 20
+vmcrate tui
+```
+
+**Expected:** `events` prints `timestamp kind subject`; `--json` prints the raw
+JSONL; `--since` accepts `30s/15m/2h/1d`; `tui` shows VMs on the left and events
+on the right (`q` quit, `r` refresh, `j`/`k` move, `Enter` opens the selected
+VM's run log, `a` returns to events).
+
+**Scope note:** the stream currently contains **egress** decisions
+(`kind=egress`, `subject=host:port`). There is no per-guest command event yet, so
+`--vm` matches the free-text `subject` (e.g. a hostname), not a VM name. No
+events file prints `no events recorded yet` to stderr.
+
+**Error path:** `vmcrate events --since 15` exits 1 with
+`--since expects a duration like 30s, 15m, 2h or 1d`.
+
+**Cleanup:** none (read-only).
+
+## UC-12 — OAuth access token for a guest
+
+**Goal:** authorize on the host and deliver only a short-lived access token.
+
+**Prerequisites:** a provider app registered with a loopback callback
+(`http://127.0.0.1/callback`; GitHub accepts any loopback port), and this block
+in `~/.config/vmcrate/config.toml` (scopes are a **space/comma string**, not a
+TOML array):
 
 ```toml
-default_cpu = 4
-default_memory_mb = 4096
-default_disk_gb = 60
-
-[image]
-macos = "ghcr.io/cirruslabs/macos-tahoe-base:latest"
-linux = "ghcr.io/cirruslabs/ubuntu:latest"
+[oauth_github]
+client_id = "Iv1…"
+client_secret = "…"
+scopes = "repo read:user"
 ```
 
-Then create a VM with those defaults, or override them for one VM:
+**Commands:**
 
 ```bash
-vmcrate create worker --os linux
-vmcrate create large-worker --os linux --cpu 8 --memory 8192 --disk 120
+vmcrate oauth dev login github
+vmcrate oauth dev list          # PROVIDER SCOPES OBTAINED EXPIRES REFRESH
+vmcrate oauth dev push github   # refreshes an expired access token first
+vmcrate oauth dev logout github # best-effort RFC 7009 revocation
+vmcrate oauth dev wipe github
 ```
 
-Built-in resource defaults are 4 vCPUs, 4096 MiB RAM and 60 GB disk. The backend and guest defaults follow the host: Tart/macOS on macOS and vetu/Linux on Linux. `--cpu`, `--memory` (MiB), `--disk` (GB), `--os` and `--image` override configuration for that VM. Compose entries accept per-VM `cpu`, `memory_mb` and `disk_gb` fields.
+**Expected:** `list` shows the provider, scopes, obtained/expiry and `REFRESH`
+(`yes`/`no`); `push` writes `OAUTH_GITHUB_TOKEN` mode `600`; the refresh token
+never leaves the host; `logout` warns when the provider has no revocation
+endpoint (GitHub).
 
-## UC-12 — Watch what a sandbox is doing (monitoring)
+**Error path:** `vmcrate oauth dev login github` without configuration exits 1
+with the exact `[oauth_github] client_id = "…"` hint.
+
+**Cleanup:** `vmcrate oauth dev logout github; vmcrate oauth dev wipe github`.
+
+## UC-13 — Diagnostics and error paths
+
+**Goal:** diagnose a VM and recognise the common failure modes.
+
+**Commands:**
 
 ```bash
-vmcrate events --since 15m                         # recent guest/egress events
-vmcrate events --vm agent --kind egress --json     # one VM's network decisions
-vmcrate events --grep denied --since 2h            # free-text search
-vmcrate tui                                        # live dashboard: VMs + events
+vmcrate doctor --name dev
+vmcrate info dev
+vmcrate logs dev
+vmcrate ps
+vmcrate exec dev true          # before keyinstall
+vmcrate events --since 15      # invalid duration
 ```
 
-`events` reads the structured JSONL stream under `$STATE_DIR/logs/events.jsonl`.
-Every egress grant/deny is recorded with its destination and reason, and the
-hidden runtime worker records guest command activity. `tui` shows the same data
-interactively (`q` quit, `r` refresh, `j`/`k` move, `Enter` filter by VM, `a`
-clear). Both commands are read-only and need no operation lock.
+**Expected:** `doctor` prints bounded backend/journal checks; `info` prints
+`state: missing (run: vmcrate doctor --name …)` when the backend entry is gone;
+`ps` prints `missing` instead of a blank state; `exec` before `keyinstall` warns
+and exits 255; the invalid `--since` exits 1.
 
-## UC-13 — Give a guest a short-lived OAuth access token
+**Error path:** `vmcrate logs missing` exits 1 with the log-path hint.
+
+**Cleanup:** none.
+
+## UC-14 — Copy files in and out
+
+**Goal:** move a file between host and guest without SSH quoting.
+
+**Commands:**
 
 ```bash
-vmcrate oauth agent login github
-vmcrate oauth agent list          # PROVIDER SCOPES OBTAINED EXPIRES REFRESH
-vmcrate oauth agent push github   # refreshes an expired token first
-vmcrate oauth agent logout github # best-effort provider revocation
-vmcrate oauth agent wipe github   # remove the delivered guest copy
+printf 'from-host\n' > ~/in.txt
+vmcrate cp ~/in.txt dev:/tmp/in.txt
+vmcrate exec dev sh -c 'cat /tmp/in.txt'
+vmcrate cp dev:/tmp/in.txt ~/out.txt
+cat ~/out.txt
 ```
 
-The refresh token and client secret stay on the host; the guest receives only
-the access token through the regular secret channel. `list` shows whether a
-refresh token is available, and `logout` warns when the provider declares no
-revocation endpoint.
+**Expected:** both copies succeed and the content round-trips.
 
-**Escape coverage.** `tests/escape.rs` is the dedicated penetration suite:
-traversing VM names and shell metacharacters, newline injection into `.conf`,
-mount-alias traversal, and guest paths that must never resolve on the host.
-Run it with `cargo test --test escape`.
+**Error path:** `vmcrate cp dev:/../../etc/passwd ~/x` fails because the guest
+path is not resolved on the host.
 
-## Live verification record
+**Cleanup:** `rm ~/in.txt ~/out.txt; vmcrate rm dev -f`.
+
+## Live verification records
 
 ### 2026-12-11 — two-guest live run (macOS + Linux inside Tart)
 
@@ -235,39 +473,54 @@ Host: Apple M3 Max, macOS 27.0, Tart 2.42.0. Isolated HOME/state under
 
 - **macOS guest** (`macos-tahoe-base`): 20/20 checks passed — create with
   read-write, read-only and sanitized mounts; start; keyinstall; `uname -m`
-  returned `arm64`; the mounted file was readable; read-only and sanitized
-  views were visible; secret push produced guest mode `600`; provisioning ran
-  and a repeat skipped matching hashes; `info`, `logs`, mount list/sync/remove,
-  stop and rm all passed.
+  returned `arm64`; mounted file readable; read-only and sanitized views
+  visible; secret push produced guest mode `600`; provisioning ran and a repeat
+  skipped matching hashes; `info`, `logs`, mount list/sync/remove, stop and rm
+  passed.
 - **Linux guest** (`ubuntu` inside Tart): 16/16 after a fix. The first run
-  exposed that Tart does not auto-mount its virtio-fs device in Linux guests,
-  so `/mnt/shared` stayed empty. `start` now mounts the
-  `com.apple.virtio-fs.automount` tag at `/mnt/shared` for Linux guests with
-  mounts; the repeat run passed `uname -s`=`Linux`, all three mount kinds,
-  secret mode `600`, provisioning, resource overrides, stop and rm.
-- **Compose (macOS + Linux project)**: `config` (with `${PREFIX}`/`${SRC_DIR}`
-  interpolation), `pull`, `up`, `ps`, `exec`, `logs`, `net status`, `net sync`
-  and `down` passed. `net pair` failed on the exact compose names because the
-  CLI re-applied the global short-name prefix; `Ctx::normalize_name` now
-  prefers an existing exact metadata file, and a repeat pair run on two Linux
-  guests passed. `/etc/hosts` entries remain the job of `compose net sync`.
-- **Build (UC-09)**: `build -f Sandboxfile.yaml`, `create --image live-base`
-  and cleanup passed.
+  exposed that Tart does not auto-mount its virtio-fs device in Linux guests, so
+  `/mnt/shared` stayed empty. `start` now mounts
+  `com.apple.virtio-fs.automount` at `/mnt/shared` for Linux guests with mounts;
+  the repeat run passed `uname -s`=`Linux`, all three mount kinds, secret mode
+  `600`, provisioning, resource overrides, stop and rm.
+- **Compose (macOS + Linux)**: `config` with `${PREFIX}`/`${SRC_DIR}`,
+  `pull`, `up`, `ps`, `exec`, `logs`, `net status`, `net sync`, `down` passed.
+  `net pair` failed on the exact compose names because the CLI re-applied the
+  global prefix; `Ctx::normalize_name` now prefers an existing exact metadata
+  file, and a repeat pair run passed. `/etc/hosts` remains the job of
+  `compose net sync`.
+- **Build (UC-09)**: `build -f Sandboxfile.yaml`, `create --image live-base` and
+  cleanup passed.
 - Not live-verified in this run: an interactive `ssh` session, a real OAuth
-  provider browser flow, Docker forwarding (the host daemon was down), and
-  vetu on a Linux host.
+  provider browser flow, Docker forwarding (the host daemon was down), and vetu
+  on a Linux host.
 
-**2026-12-10, macOS Apple Silicon, Tart 2.42.0.** Real CLI runs used a temporary HOME/state and temporary VM names; created guests and generated image were removed afterwards.
+### 2026-12-10 — first live macOS/Tart run
 
-- UC-01: macOS guest create/start/keyinstall/exec/mount/stop/rm passed; `uname -m` returned `arm64`, mounted file was readable.
-- UC-02: rw, ro and sanitized mounts were accepted and listed; sanitized copy was built with rsync. Guest-side exclusions were not checked in this run.
-- UC-03: secret set via stdin, push over scp and guest permission `600` passed.
+Real CLI runs used a temporary HOME/state and temporary VM names; created
+guests and the generated image were removed afterwards.
+
+- UC-01: macOS guest create/start/keyinstall/exec/mount/stop/rm passed;
+  `uname -m` returned `arm64`; mounted file readable.
+- UC-02: rw, ro and sanitized mounts accepted and listed; the sanitized copy
+  was built with rsync; guest-side exclusions were not checked in this run.
+- UC-03: secret set via stdin, push over scp and guest mode `600` passed.
 - UC-04: live provision ran; a second run skipped the matching marker.
-- UC-07: Ubuntu image pulled and Tart Linux guest started; `uname -s` returned `Linux`.
-- UC-08: `info` and `logs` commands were exercised; audit assertions also passed in real Tart E2E.
-- UC-09: first Ubuntu build exposed a race: DHCP IP was returned before SSH port 22 was ready, so key installation exited 255. This was reproduced. vmcrate now waits up to 180 seconds for port 22 by default; a repeat real Ubuntu `vmcrate build` succeeded and produced a stopped image.
+- UC-07: Ubuntu image pulled and the Tart Linux guest started; `uname -s`
+  returned `Linux`.
+- UC-08: `info` and `logs` exercised; audit assertions also passed in the real
+  Tart E2E.
+- UC-09: the first Ubuntu build exposed a DHCP-before-SSH race (exit 255);
+  vmcrate now waits up to 180 s for port 22, and the repeat build succeeded.
 - UC-10: `compose config` validated a Linux guest and project prefix.
 
-The gated real Tart E2E also passed: `VMCRATE_E2E=1 cargo test --test e2e -- --nocapture`. It checked create/start/keyinstall/exec/mount/secret/provision/stop/rm using an isolated HOME.
+## Known limits
 
-Not live-verified in that session: full compose-up with two real guests, peer `/etc/hosts` synchronization and `net pair`, OAuth browser authorization, interactive SSH, and vetu on a Linux host. Automated CLI/security tests cover mocked command behavior for these paths but are not live-host evidence.
+- OAuth browser flows require a provider app with a loopback callback; providers
+  that demand an exact callback port are not supported by the ephemeral-port
+  flow.
+- The broker's live end-to-end grant/revocation proof is not covered here; the
+  host-side policy tests and the live default-deny proof are separate.
+- Docker forwarding requires a Linux guest and a running host Docker daemon.
+- vetu live verification requires a Linux host; it is not exercised by the
+  macOS live run.

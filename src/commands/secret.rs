@@ -24,7 +24,7 @@ pub fn run(ctx: &Ctx, raw_name: &str, action: Option<SecretAction>) -> Result<i3
             let size = crate::secrets::store_bytes(&ctx.state, &name, &key, &value)?;
             crate::logging::audit("secret_set", &name, &format!("{key} ({size} bytes)"));
             ui::info(format!(
-                "secret '{key}' stored ({size} bytes) — deliver it: vmcrate secret push {name}"
+                "secret '{key}' stored ({size} bytes) — deliver it: vmcrate secret {name} push"
             ));
         }
         SecretAction::Setf { key, file } => {
@@ -36,7 +36,7 @@ pub fn run(ctx: &Ctx, raw_name: &str, action: Option<SecretAction>) -> Result<i3
                 &format!("{key} ({size} bytes, from file)"),
             );
             ui::info(format!(
-                "secret '{key}' stored from {file} ({size} bytes) — deliver it: vmcrate secret push {name}"
+                "secret '{key}' stored from {file} ({size} bytes) — deliver it: vmcrate secret {name} push"
             ));
         }
         SecretAction::List => {

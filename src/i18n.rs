@@ -155,8 +155,12 @@ fn lookup(locale: Locale, key: &str) -> Option<&'static str> {
         (Locale::Ru, "start.syncing_sanitized") => {
             Some("синхронизирую sanitized-маунт '%alias%'...")
         }
-        (Locale::En, "start.already_running") => Some("VM '%name%' is already running"),
-        (Locale::Ru, "start.already_running") => Some("VM '%name%' уже запущена"),
+        (Locale::En, "start.already_running") => Some(
+            "VM '%name%' is already running — use `vmcrate restart %name%` or `vmcrate ssh %name%`",
+        ),
+        (Locale::Ru, "start.already_running") => Some(
+            "VM '%name%' уже запущена — используйте `vmcrate restart %name%` или `vmcrate ssh %name%`",
+        ),
         (Locale::En, "start.starting") => Some("starting: %command%"),
         (Locale::Ru, "start.starting") => Some("запускаю: %command%"),
         (Locale::En, "start.waiting_for_ip") => Some("waiting for an IP (up to %seconds%s)..."),
