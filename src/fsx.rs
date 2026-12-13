@@ -121,8 +121,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn atomic_write_creates_parents_sets_mode_and_overwrites() {
-        let base =
-            crate::testutil::TempDir::new(std::path::Path::new(&std::env::temp_dir()), "fsx");
+        let base = crate::testutil::TempDir::new(Path::new(&std::env::temp_dir()), "fsx");
         let path = base.join("nested/dir/file.conf");
 
         write_atomic(&path, "A=1\n", 0o600).unwrap();
@@ -139,10 +138,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn write_does_not_follow_symlink_at_temp_path() {
-        let base = crate::testutil::TempDir::new(
-            std::path::Path::new(&std::env::temp_dir()),
-            "fsx-temp-link",
-        );
+        let base = crate::testutil::TempDir::new(Path::new(&std::env::temp_dir()), "fsx-temp-link");
         let path = base.join("state.conf");
         let victim = base.join("victim.txt");
         fs::write(&victim, "victim").unwrap();
@@ -162,8 +158,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn successful_write_syncs_parent_and_leaves_no_temp_files() {
-        let base =
-            crate::testutil::TempDir::new(std::path::Path::new(&std::env::temp_dir()), "fsx-sync");
+        let base = crate::testutil::TempDir::new(Path::new(&std::env::temp_dir()), "fsx-sync");
         let path = base.join("nested/state.conf");
         write_bytes_atomic(&path, b"value", 0o600).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"value");
@@ -173,8 +168,7 @@ mod tests {
     #[test]
     fn failed_write_reports_the_failing_seam_operation() {
         // Parent creation fails first: the seam error carries the context.
-        let base =
-            crate::testutil::TempDir::new(std::path::Path::new(&std::env::temp_dir()), "fsx-err");
+        let base = crate::testutil::TempDir::new(Path::new(&std::env::temp_dir()), "fsx-err");
         let blocked = base.join("file.conf");
         fs::write(&blocked, "not a directory").unwrap();
         let error = write_atomic(&blocked.join("nested/state.conf"), "x", 0o600).unwrap_err();
@@ -186,10 +180,7 @@ mod tests {
 
     #[test]
     fn temp_paths_are_unique_siblings_of_the_target() {
-        let base = crate::testutil::TempDir::new(
-            std::path::Path::new(&std::env::temp_dir()),
-            "fsx-temp-path",
-        );
+        let base = crate::testutil::TempDir::new(Path::new(&std::env::temp_dir()), "fsx-temp-path");
         let path = base.join("state.conf");
         let first = temp_path(&path);
         let second = temp_path(&path);
@@ -218,23 +209,22 @@ mod tests {
 
     #[test]
     fn which_scans_explicit_dirs_in_order() {
-        let dir =
-            crate::testutil::TempDir::new(std::path::Path::new(&std::env::temp_dir()), "which");
+        let dir = crate::testutil::TempDir::new(Path::new(&std::env::temp_dir()), "which");
         let first = dir.join("first");
         let second = dir.join("second");
-        std::fs::create_dir_all(&first).unwrap();
-        std::fs::create_dir_all(&second).unwrap();
+        fs::create_dir_all(&first).unwrap();
+        fs::create_dir_all(&second).unwrap();
         let shim = first.join("tart");
-        std::fs::write(&shim, "#!/bin/bash\n").unwrap();
+        fs::write(&shim, "#!/bin/bash\n").unwrap();
 
         let dirs = [first.clone(), second.clone()];
         let found = which_in_paths("tart", dirs.to_vec());
         assert_eq!(found.as_deref(), Some(shim.as_path()));
 
         // a directory earlier in the list without the binary is skipped
-        std::fs::remove_file(&shim).unwrap();
+        fs::remove_file(&shim).unwrap();
         let shim2 = second.join("tart");
-        std::fs::write(&shim2, "#!/bin/bash\n").unwrap();
+        fs::write(&shim2, "#!/bin/bash\n").unwrap();
         let found2 = which_in_paths("tart", dirs.to_vec());
         assert_eq!(found2.as_deref(), Some(shim2.as_path()));
 

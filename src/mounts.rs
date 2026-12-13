@@ -98,7 +98,7 @@ pub fn add_mount(
     };
     // an alias must keep mapping to exactly one host, also across restarts:
     // a second --dir with the same name would shadow the first
-    crate::security::check_mount_alias(&alias)?;
+    security::check_mount_alias(&alias)?;
     for existing in state.read_mounts(name) {
         if existing.alias == alias && existing.host != resolved_s {
             bail!(
@@ -186,7 +186,7 @@ mod tests {
         std::fs::create_dir_all(&a).unwrap();
         std::fs::create_dir_all(&b).unwrap();
         std::fs::create_dir_all(&state_dir).unwrap();
-        let cfg = crate::config::Config {
+        let cfg = Config {
             tart_bin: "tart".into(),
             vetu_bin: "vetu".into(),
             micro_bin: "vmicro".into(),
@@ -214,16 +214,13 @@ mod tests {
             oauth_raw: std::collections::BTreeMap::new(),
         };
         let state = State::new(&state_dir);
-        crate::mounts::add_mount(&cfg, &state, "vm", a.to_str().unwrap(), Some("work"), "")
-            .unwrap();
+        add_mount(&cfg, &state, "vm", a.to_str().unwrap(), Some("work"), "").unwrap();
         // same host + same alias is an update, not a conflict
-        crate::mounts::add_mount(&cfg, &state, "vm", a.to_str().unwrap(), Some("work"), "ro")
-            .unwrap();
+        add_mount(&cfg, &state, "vm", a.to_str().unwrap(), Some("work"), "ro").unwrap();
         // another host claiming the same alias is rejected
-        let err =
-            crate::mounts::add_mount(&cfg, &state, "vm", b.to_str().unwrap(), Some("work"), "")
-                .unwrap_err()
-                .to_string();
+        let err = add_mount(&cfg, &state, "vm", b.to_str().unwrap(), Some("work"), "")
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("already used by"), "{err}");
     }
 }

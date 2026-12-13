@@ -8,6 +8,7 @@ use std::io::{IsTerminal, Read};
 
 const MAX_STDIN_CREDENTIAL: usize = 16 * 1024;
 
+/// Configure or inspect host-side model providers.
 pub fn run(ctx: &Ctx, action: ProviderAction) -> Result<i32> {
     match action {
         ProviderAction::Set {

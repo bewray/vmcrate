@@ -16,6 +16,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
+/// Start a VM and wait until it is reachable.
 pub fn run(ctx: &Ctx, raw_name: &str, gui: bool, headless: bool) -> Result<i32> {
     run_named(ctx, &ctx.normalize_name(raw_name)?, gui, headless)
 }

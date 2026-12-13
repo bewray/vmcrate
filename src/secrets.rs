@@ -50,7 +50,7 @@ mod unix {
         #[test]
         fn file_mode_reports_permission_bits_and_rejects_missing() {
             let base = crate::testutil::TempDir::new(
-                std::path::Path::new(&std::env::temp_dir()),
+                Path::new(&std::env::temp_dir()),
                 "secrets-unix-mode",
             );
             let path = base.join("secret.file");

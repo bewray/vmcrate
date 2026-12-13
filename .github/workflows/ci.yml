@@ -93,3 +93,53 @@ jobs:
         with:
           tool: cargo-deny
       - run: cargo deny check advisories
+
+  lints:
+    name: documentation and spelling lints
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: 1.100.1
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: typos@1.53.0
+      - name: Install Vale 3.31.0
+        run: |
+          curl --fail --location --retry 3 https://github.com/errata-ai/vale/releases/download/v3.31.0/vale_3.31.0_Linux_64-bit.tar.gz -o /tmp/vale.tar.gz
+          tar -xzf /tmp/vale.tar.gz -C /tmp vale
+          sudo install /tmp/vale /usr/local/bin/vale
+      - name: Install Harper 3.4.0
+        run: |
+          curl --fail --location --retry 3 https://github.com/Automattic/harper/releases/download/v3.4.0/harper-cli-x86_64-unknown-linux-gnu.tar.gz -o /tmp/harper.tar.gz
+          tar -xzf /tmp/harper.tar.gz -C /tmp
+          sudo install /tmp/harper-cli /usr/local/bin/harper
+      - run: vale sync
+      - run: typos
+      - run: vale docs/*.md README.md
+      - run: harper lint README.md
+      - run: find docs -maxdepth 1 -name '*.md' -print0 | xargs -0 -n1 harper lint
+
+  audit:
+    name: dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: 1.100.1
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit@0.23.0
+      - run: cargo audit
+
+  rustdoc:
+    name: rustdoc warnings
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: 1.100.1
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps

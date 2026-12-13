@@ -17,6 +17,7 @@ use crate::ui;
 use anyhow::Result;
 use std::net::TcpListener;
 
+/// Manage OAuth authorization and access tokens for a VM.
 pub fn run(ctx: &Ctx, raw_name: &str, action: Option<OauthAction>) -> Result<i32> {
     let name = ctx.normalize_name(raw_name)?;
     ctx.state.require_vm(&name)?;

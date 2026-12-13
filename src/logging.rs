@@ -71,7 +71,7 @@ mod unix {
         use std::io::Write;
 
         fn tempdir(tag: &str) -> crate::testutil::TempDir {
-            crate::testutil::TempDir::new(std::path::Path::new(&std::env::temp_dir()), tag)
+            crate::testutil::TempDir::new(Path::new(&std::env::temp_dir()), tag)
         }
 
         #[test]
@@ -359,6 +359,9 @@ pub fn event(kind: &str, subject: &str, fields: &[(&str, &str)]) {
 const EVENTS_MAX_BYTES: u64 = 8 * 1024 * 1024;
 static EVENTS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Append one redacted event as a JSON line at `path`.
+///
+/// The record includes a timestamp, event kind, subject, and supplied fields.
 pub fn append_event_line(
     path: &Path,
     kind: &str,

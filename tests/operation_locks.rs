@@ -1,3 +1,4 @@
+//! Operation-lock admission, exclusion, and recovery tests.
 use std::fs;
 #[cfg(unix)]
 use std::process::{Child, Command, Stdio};

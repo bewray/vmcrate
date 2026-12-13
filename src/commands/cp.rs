@@ -18,6 +18,7 @@ fn parse_spec(spec: &str) -> Option<(String, String)> {
     Some((name.to_string(), path.to_string()))
 }
 
+/// Copy files between the host and a VM.
 pub fn run(ctx: &Ctx, source: &str, destination: &str) -> Result<i32> {
     let (vm, guest, other, push) = match (parse_spec(source), parse_spec(destination)) {
         (Some((vm, guest)), None) => (vm, guest, destination.to_string(), false),

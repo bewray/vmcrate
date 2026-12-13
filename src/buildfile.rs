@@ -96,6 +96,7 @@ pub fn load(path: &Path, env: &EnvSource, warnings: &mut Vec<String>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::envfile::EnvSource;
 
     fn write_recipe(tag: &str, content: &str) -> crate::testutil::TempDir {
         // never std::env::temp_dir(): macOS canonicalizes it into a system zone
@@ -141,7 +142,7 @@ mod tests {
         assert!(try_load(&dir).is_err());
     }
     fn try_load(dir: &crate::testutil::TempDir) -> Result<Recipe> {
-        let env = crate::envfile::EnvSource::default();
+        let env = EnvSource::default();
         let mut warnings = Vec::new();
         load(&dir.join("Sandboxfile.yaml"), &env, &mut warnings)
     }
@@ -162,7 +163,7 @@ run:
   - ${BASE}/install.sh
 ",
         );
-        let env = crate::envfile::EnvSource::from_vars(
+        let env = EnvSource::from_vars(
             [("BASE", "ghcr.io/x/y:1"), ("TAG", "built-img")]
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))

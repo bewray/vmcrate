@@ -55,6 +55,7 @@ fn view(record: &RunRecord) -> RunView<'_> {
     }
 }
 
+/// List, inspect, export, archive, or delete persisted agent runs.
 pub fn run(ctx: &Ctx, action: RunsAction) -> Result<i32> {
     match action {
         RunsAction::List { json, all } => list(ctx, json, all),

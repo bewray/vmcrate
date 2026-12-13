@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 /// tart run log grows unbounded, so a tail is the useful view).
 pub const TAIL_LINES: usize = 50;
 
+/// Print the recent log lines for a VM.
 pub fn run(ctx: &Ctx, raw_name: &str) -> Result<i32> {
     run_named(ctx, &ctx.normalize_name(raw_name)?)
 }

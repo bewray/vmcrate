@@ -534,7 +534,7 @@ mod tests {
         let probe = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = probe.local_addr().unwrap();
         drop(probe);
-        let server = std::thread::spawn(move || {
+        let server = thread::spawn(move || {
             thread::sleep(Duration::from_millis(250));
             let listener = TcpListener::bind(addr).unwrap();
             let _ = listener.accept();

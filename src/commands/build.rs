@@ -11,6 +11,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Build a reusable VM image from a recipe file.
 pub fn run(
     ctx: &Ctx,
     file: Option<&str>,

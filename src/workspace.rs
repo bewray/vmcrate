@@ -7,6 +7,7 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
+use std::ffi::CString;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 #[cfg(unix)]
@@ -266,7 +267,7 @@ impl WorkspaceNode {
 }
 
 #[cfg(unix)]
-fn open_workspace_root(path: &Path) -> Result<std::fs::File> {
+fn open_workspace_root(path: &Path) -> Result<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     OpenOptions::new()
         .read(true)
@@ -276,7 +277,7 @@ fn open_workspace_root(path: &Path) -> Result<std::fs::File> {
 }
 
 #[cfg(unix)]
-fn path_components(path: &Path) -> Result<(Vec<std::ffi::CString>, std::ffi::CString)> {
+fn path_components(path: &Path) -> Result<(Vec<CString>, CString)> {
     use std::os::unix::ffi::OsStrExt;
     let components = path.components().collect::<Vec<_>>();
     if components.is_empty() {
@@ -287,7 +288,7 @@ fn path_components(path: &Path) -> Result<(Vec<std::ffi::CString>, std::ffi::CSt
         let Component::Normal(name) = component else {
             bail!("unsafe workspace path: {}", path.display());
         };
-        names.push(std::ffi::CString::new(name.as_bytes())?);
+        names.push(CString::new(name.as_bytes())?);
     }
     let leaf = names
         .pop()
@@ -297,10 +298,10 @@ fn path_components(path: &Path) -> Result<(Vec<std::ffi::CString>, std::ffi::CSt
 
 #[cfg(unix)]
 fn open_parent_at(
-    root: &std::fs::File,
+    root: &fs::File,
     path: &Path,
     create: bool,
-) -> Result<Option<(std::fs::File, std::ffi::CString)>> {
+) -> Result<Option<(fs::File, CString)>> {
     use std::os::fd::{AsRawFd, FromRawFd};
     let (parents, leaf) = path_components(path)?;
     let duplicate = unsafe { libc::fcntl(root.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
@@ -308,7 +309,7 @@ fn open_parent_at(
         return Err(std::io::Error::last_os_error()).context("cannot duplicate workspace root fd");
     }
     // SAFETY: fcntl returned a new owned descriptor.
-    let mut current = unsafe { std::fs::File::from_raw_fd(duplicate) };
+    let mut current = unsafe { fs::File::from_raw_fd(duplicate) };
     for name in parents {
         let mut fd = unsafe {
             libc::openat(
@@ -351,13 +352,13 @@ fn open_parent_at(
             }
         }
         // SAFETY: openat returned a new owned directory descriptor.
-        current = unsafe { std::fs::File::from_raw_fd(fd) };
+        current = unsafe { fs::File::from_raw_fd(fd) };
     }
     Ok(Some((current, leaf)))
 }
 
 #[cfg(unix)]
-fn read_workspace_node_at(root: &std::fs::File, path: &Path) -> Result<Option<WorkspaceNode>> {
+fn read_workspace_node_at(root: &fs::File, path: &Path) -> Result<Option<WorkspaceNode>> {
     use std::os::fd::AsRawFd;
     let Some((parent, leaf)) = open_parent_at(root, path, false)? else {
         return Ok(None);
@@ -429,7 +430,7 @@ fn read_workspace_node_at(root: &std::fs::File, path: &Path) -> Result<Option<Wo
                 .context("cannot open workspace file safely");
         }
         // SAFETY: openat returned a new owned descriptor.
-        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+        let mut file = unsafe { fs::File::from_raw_fd(fd) };
         let metadata = file.metadata()?;
         if !metadata.is_file() || metadata.len() > MAX_WORKSPACE_BYTES {
             bail!("workspace file is special or too large: {}", path.display());
@@ -498,7 +499,7 @@ fn read_workspace_node_at(root: &std::fs::File, path: &Path) -> Result<Option<Wo
 
 #[cfg(unix)]
 fn apply_staged_at(
-    root: &std::fs::File,
+    root: &fs::File,
     changes: &[WorkspaceChange],
     outputs: &std::collections::BTreeMap<PathBuf, Option<FileValue>>,
     originals: &std::collections::BTreeMap<PathBuf, Option<OriginalNode>>,
@@ -559,12 +560,12 @@ fn same_original(expected: Option<&OriginalNode>, actual: Option<&WorkspaceNode>
 struct AppliedNode {
     path: PathBuf,
     output_stamp: Option<NodeStamp>,
-    recovery_name: Option<std::ffi::CString>,
+    recovery_name: Option<CString>,
 }
 
 #[cfg(unix)]
 fn mutate_workspace_node(
-    root: &std::fs::File,
+    root: &fs::File,
     path: &Path,
     output: Option<&FileValue>,
     expected: Option<&OriginalNode>,
@@ -581,7 +582,7 @@ fn mutate_workspace_node(
     }
     match output {
         Some(value) => {
-            let temp = std::ffi::CString::new(format!(".vmcrate-apply-{}", random_token()?))?;
+            let temp = CString::new(format!(".vmcrate-apply-{}", random_token()?))?;
             let mode = if value.mode & 0o111 != 0 {
                 0o700
             } else {
@@ -604,7 +605,7 @@ fn mutate_workspace_node(
                     .context("cannot create staged apply file");
             }
             // SAFETY: openat returned a new owned descriptor.
-            let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+            let mut file = unsafe { fs::File::from_raw_fd(fd) };
             file.write_all(&value.bytes)?;
             file.sync_all()?;
             set_host_mode_file(&file, value.mode)?;
@@ -706,7 +707,7 @@ fn mutate_workspace_node(
                     path.display()
                 );
             }
-            let recovery = std::ffi::CString::new(format!(".vmcrate-delete-{}", random_token()?))?;
+            let recovery = CString::new(format!(".vmcrate-delete-{}", random_token()?))?;
             if unsafe {
                 libc::renameat(
                     parent.as_raw_fd(),
@@ -754,7 +755,7 @@ fn mutate_workspace_node(
 #[cfg(unix)]
 #[allow(clippy::collapsible_match)] // the guard runs a fallible rollback; the explicit arm body is clearer
 fn rollback_at(
-    root: &std::fs::File,
+    root: &fs::File,
     written: &[AppliedNode],
     outputs: &std::collections::BTreeMap<PathBuf, Option<FileValue>>,
     originals: &std::collections::BTreeMap<PathBuf, Option<OriginalNode>>,
@@ -820,8 +821,8 @@ fn rollback_at(
 
 #[cfg(unix)]
 fn read_named_node_at(
-    parent: &std::fs::File,
-    name: &std::ffi::CString,
+    parent: &fs::File,
+    name: &CString,
     display_path: &Path,
 ) -> Result<Option<WorkspaceNode>> {
     use std::os::fd::{AsRawFd, FromRawFd};
@@ -830,18 +831,14 @@ fn read_named_node_at(
         return Err(std::io::Error::last_os_error().into());
     }
     // SAFETY: fcntl returned a new owned descriptor.
-    let parent = unsafe { std::fs::File::from_raw_fd(duplicate) };
+    let parent = unsafe { fs::File::from_raw_fd(duplicate) };
     let path = PathBuf::from(name.to_string_lossy().as_ref());
     read_workspace_node_at(&parent, &path)
         .map_err(|error| error.context(display_path.display().to_string()))
 }
 
 #[cfg(unix)]
-fn exchange_at(
-    dirfd: libc::c_int,
-    left: &std::ffi::CString,
-    right: &std::ffi::CString,
-) -> Result<()> {
+fn exchange_at(dirfd: libc::c_int, left: &CString, right: &CString) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         unsafe extern "C" {
@@ -886,7 +883,7 @@ fn exchange_at(
 }
 
 #[cfg(unix)]
-fn restore_recovery(root: &std::fs::File, item: &AppliedNode, _backup: &FileValue) -> Result<()> {
+fn restore_recovery(root: &fs::File, item: &AppliedNode, _backup: &FileValue) -> Result<()> {
     use std::os::fd::AsRawFd;
     let (parent, leaf) = open_parent_at(root, &item.path, false)?
         .ok_or_else(|| anyhow!("workspace parent changed during rollback"))?;
@@ -918,7 +915,7 @@ fn restore_recovery(root: &std::fs::File, item: &AppliedNode, _backup: &FileValu
 
 #[cfg(unix)]
 fn restore_deleted_at(
-    root: &std::fs::File,
+    root: &fs::File,
     item: &AppliedNode,
     expected: Option<&OriginalNode>,
 ) -> Result<()> {
@@ -952,7 +949,7 @@ fn restore_deleted_at(
 
 #[cfg(unix)]
 fn remove_created_at(
-    root: &std::fs::File,
+    root: &fs::File,
     item: &AppliedNode,
     expected: Option<&FileValue>,
 ) -> Result<()> {
@@ -972,7 +969,7 @@ fn remove_created_at(
 }
 
 #[cfg(unix)]
-fn set_host_mode_file(file: &std::fs::File, mode: u32) -> Result<()> {
+fn set_host_mode_file(file: &fs::File, mode: u32) -> Result<()> {
     use std::os::fd::AsRawFd;
     if unsafe {
         libc::fchmod(
@@ -987,7 +984,7 @@ fn set_host_mode_file(file: &std::fs::File, mode: u32) -> Result<()> {
 }
 
 #[cfg(not(unix))]
-fn set_host_mode_file(_file: &std::fs::File, _mode: u32) -> Result<()> {
+fn set_host_mode_file(_file: &fs::File, _mode: u32) -> Result<()> {
     Ok(())
 }
 

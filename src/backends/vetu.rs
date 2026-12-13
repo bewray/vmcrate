@@ -365,8 +365,7 @@ mod tests {
             alias: "a".into(),
             flags: "ro".into(),
         };
-        let args =
-            VetuBackend.build_run_args(true, "linux", "yes", &[m], std::path::Path::new("/sync"));
+        let args = VetuBackend.build_run_args(true, "linux", "yes", &[m], Path::new("/sync"));
         assert!(args.is_empty(), "{args:?}");
     }
 

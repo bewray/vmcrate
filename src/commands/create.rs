@@ -9,26 +9,41 @@ use anyhow::{Result, bail};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+/// Options used to create a VM and its initial mounts.
 #[derive(Default)]
 pub struct CreateOpts {
+    /// Requested VM name.
     pub name: Option<String>,
+    /// Driver override.
     pub backend: Option<crate::backends::BackendKind>,
+    /// Sandbox profile whose guest and driver settings apply.
     pub sandbox: Option<String>,
     /// The name is already final (compose projects carry their own prefix) —
     /// skip the global prefix normalisation.
     pub exact_name: bool,
+    /// Image to clone; defaults to the configured image for the guest OS.
     pub image: Option<String>,
+    /// Guest OS override.
     pub os: Option<String>,
+    /// SSH user for the guest.
     pub user: Option<String>,
+    /// SSH password stored in VM metadata.
     pub pass: Option<String>,
+    /// Virtual CPU count.
     pub cpu: Option<String>,
+    /// Memory size in MiB.
     pub memory: Option<String>,
+    /// Disk size in GiB.
     pub disk: Option<String>,
+    /// Enable Rosetta support when supported by the guest.
     pub rosetta: bool,
+    /// Request a graphical guest.
     pub gui: bool,
+    /// Host mounts to attach after cloning.
     pub mounts: Vec<String>,
 }
 
+/// Create a VM from the resolved image and requested configuration.
 pub fn run(ctx: &Ctx, o: CreateOpts) -> Result<i32> {
     let profile = o
         .sandbox
@@ -119,13 +134,13 @@ pub fn run(ctx: &Ctx, o: CreateOpts) -> Result<i32> {
     };
     // the image is stored as a conf value — same single-line rule
     security::check_conf_value("BASE_IMAGE", &image)?;
-    if crate::security::check_vm_name(&image).is_ok()
+    if security::check_vm_name(&image).is_ok()
         && ctx.state.conf_file(&image).is_file()
-        && crate::api::vm_backend_kind(cfg, &image)? != cfg.backend
+        && api::vm_backend_kind(cfg, &image)? != cfg.backend
     {
         bail!(
             "local image VM '{image}' belongs to backend '{}'; cross-backend cloning is unsupported",
-            crate::api::vm_backend_kind(cfg, &image)?.as_conf()
+            api::vm_backend_kind(cfg, &image)?.as_conf()
         );
     }
     if rosetta && !guest.supports_rosetta() {

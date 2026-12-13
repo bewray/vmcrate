@@ -5,8 +5,11 @@ use crate::config::Config;
 use crate::state::State;
 use anyhow::Result;
 
+/// Shared resolved configuration and state for a command invocation.
 pub struct Ctx {
+    /// Loaded user and environment configuration.
     pub cfg: Config,
+    /// Filesystem state store.
     pub state: State,
 }
 

@@ -569,35 +569,16 @@ mod tests {
         expect(clone(&cfg, "img", "vm").unwrap_err());
         expect(set_resources(&cfg, "vm", "2", "2048").unwrap_err());
         expect(set_disk_size(&cfg, "vm", "40").unwrap_err());
-        expect(
-            run_detached(
-                &cfg,
-                &["vm".to_string()],
-                std::path::Path::new("/unused.log"),
-            )
-            .unwrap_err(),
-        );
-        expect(
-            build_run_args(
-                &cfg,
-                false,
-                "macos",
-                "no",
-                &[],
-                std::path::Path::new("/sync"),
-            )
-            .unwrap_err(),
-        );
+        expect(run_detached(&cfg, &["vm".to_string()], Path::new("/unused.log")).unwrap_err());
+        expect(build_run_args(&cfg, false, "macos", "no", &[], Path::new("/sync")).unwrap_err());
     }
 
     #[cfg(unix)]
     #[test]
     fn list_quiet_skips_unavailable_adapters_and_returns_tart_vms() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = crate::testutil::TempDir::new(
-            std::path::Path::new(&std::env::temp_dir()),
-            "api-list-backends",
-        );
+        let dir =
+            crate::testutil::TempDir::new(Path::new(&std::env::temp_dir()), "api-list-backends");
         let tart = dir.path().join("tart");
         std::fs::write(&tart, "#!/bin/sh\nprintf 'vm-one\\nvm-two\\n'\n").unwrap();
         std::fs::set_permissions(&tart, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -630,10 +611,8 @@ mod tests {
     #[test]
     fn list_quiet_enumerates_the_hyperv_registry_through_the_config_key() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = crate::testutil::TempDir::new(
-            std::path::Path::new(&std::env::temp_dir()),
-            "api-list-hyperv",
-        );
+        let dir =
+            crate::testutil::TempDir::new(Path::new(&std::env::temp_dir()), "api-list-hyperv");
         let tart = dir.path().join("tart");
         std::fs::write(&tart, "#!/bin/sh\nprintf 'vm-one\\nvm-two\\n'\n").unwrap();
         std::fs::set_permissions(&tart, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -691,7 +670,7 @@ mod tests {
     fn available_backends_hides_fail_closed_kinds() {
         use std::os::unix::fs::PermissionsExt;
         let dir = crate::testutil::TempDir::new(
-            std::path::Path::new(&std::env::temp_dir()),
+            Path::new(&std::env::temp_dir()),
             "api-available-backends",
         );
         let tart = dir.path().join("tart");

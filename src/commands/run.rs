@@ -16,12 +16,16 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
+/// Supported agent executables that a pinned run profile can launch.
 pub enum AgentKind {
+    /// OpenAI Codex CLI.
     Codex,
+    /// OpenCode CLI.
     Opencode,
 }
 
 impl AgentKind {
+    /// Return the profile and identity spelling used for this agent.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Codex => "codex",
@@ -32,25 +36,37 @@ impl AgentKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
+/// Version check used to confirm that the selected agent runtime is installed.
 pub enum AgentReadyProbe {
+    /// Run the Codex version probe.
     CodexVersion,
+    /// Run the OpenCode version probe.
     OpencodeVersion,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+/// Validated guest command and private session identity for an agent launch.
 pub struct AgentLaunchSpec {
+    /// Owning run identifier; it must match the persisted run identity.
     pub run_id: String,
+    /// Agent value carried by this record.
     pub agent: AgentKind,
-    /// Full guest argv. argv[0] is always the executable pinned by profile.
+    /// Full guest argv. `argv[0]` is always the executable pinned by profile.
     pub argv: Vec<String>,
+    /// Absolute working directory inside this run's private workspace.
     pub cwd: PathBuf,
     /// Generated from run_id; callers cannot choose another session name.
     pub session_id: String,
+    /// Profile-selected probe that establishes agent runtime readiness.
     pub ready_probe: AgentReadyProbe,
 }
 
 impl AgentLaunchSpec {
+    /// Build a launch specification from a run identity and pinned profile.
+    ///
+    /// The working directory must stay inside the run's private workspace, and
+    /// the profile's readiness probe must match the selected agent.
     pub fn pinned(identity: &RunIdentity, profile: &RunProfile, cwd: &Path) -> Result<Self> {
         let agent = match identity.agent.as_str() {
             "codex" => AgentKind::Codex,
@@ -90,41 +106,71 @@ impl AgentLaunchSpec {
 }
 
 #[derive(Debug, Clone)]
+/// Inputs used to validate, plan, and start an isolated agent run.
 pub struct RunOpts {
+    /// Agent value carried by this record.
     pub agent: Option<String>,
+    /// Kit value carried by this record.
     pub kit: Option<String>,
+    /// Provider value carried by this record.
     pub provider: Option<String>,
-    pub workspace: std::path::PathBuf,
+    /// Workspace value carried by this record.
+    pub workspace: PathBuf,
+    /// Name value carried by this record.
     pub name: String,
+    /// Reuse value carried by this record.
     pub reuse: bool,
+    /// Detach value carried by this record.
     pub detach: bool,
-    pub profile: Option<std::path::PathBuf>,
-    pub policy: Option<std::path::PathBuf>,
+    /// Profile value carried by this record.
+    pub profile: Option<PathBuf>,
+    /// Policy value carried by this record.
+    pub policy: Option<PathBuf>,
+    /// Trusted value carried by this record.
     pub trusted: bool,
+    /// Skills value carried by this record.
     pub skills: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
+/// Fully resolved run configuration after host-side validation.
 pub struct RunPlan {
+    /// Name value carried by this record.
     pub name: String,
+    /// Profile value carried by this record.
     pub profile: RunProfile,
+    /// Agent runtime value carried by this record.
     pub agent_runtime: AgentRuntime,
-    pub workspace: std::path::PathBuf,
+    /// Workspace value carried by this record.
+    pub workspace: PathBuf,
+    /// Workspace commit value carried by this record.
     pub workspace_commit: String,
+    /// Workspace tree value carried by this record.
     pub workspace_tree: String,
+    /// Trusted alpha value carried by this record.
     pub trusted_alpha: bool,
+    /// Identity value carried by this record.
     pub identity: RunIdentity,
+    /// Provider value carried by this record.
     pub provider: Option<ProviderSummary>,
+    /// Agent policy value carried by this record.
     pub agent_policy: Option<crate::agent_policy::LoadedPolicy>,
+    /// Kit value carried by this record.
     pub kit: Option<crate::agent_kit::AgentKit>,
+    /// Skills value carried by this record.
     pub skills: Vec<crate::skills::Skill>,
+    /// Resources value carried by this record.
     pub resources: RunResources,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// VM resource limits selected from the kit or host configuration.
 pub struct RunResources {
+    /// Vcpus value carried by this record.
     pub vcpus: String,
+    /// Memory mib value carried by this record.
     pub memory_mib: String,
+    /// Disk gb value carried by this record.
     pub disk_gb: String,
 }
 
@@ -166,144 +212,246 @@ fn run_create_opts(
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+/// Secret-free plan output returned by `vmcrate run --plan`.
 pub struct RunPlanDocument {
+    /// Schema version value carried by this record.
     pub schema_version: u32,
+    /// Requested value carried by this record.
     pub requested: RequestedRun,
+    /// Resolved value carried by this record.
     pub resolved: ResolvedRun,
+    /// Policy value carried by this record.
     pub policy: RunPolicy,
+    /// Portable value carried by this record.
     pub portable: PortableIntent,
+    /// Warnings value carried by this record.
     pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+/// Portable configuration intent; backend verification is reported separately.
 pub struct PortableIntent {
+    /// Schema version value carried by this record.
     pub schema_version: u32,
+    /// Agent value carried by this record.
     pub agent: String,
+    /// Kit value carried by this record.
     pub kit: PortableKit,
+    /// Profile id value carried by this record.
     pub profile_id: String,
+    /// Profile fingerprint value carried by this record.
     pub profile_fingerprint: String,
+    /// Image digest value carried by this record.
     pub image_digest: String,
+    /// Policy hash value carried by this record.
     pub policy_hash: String,
+    /// Skills value carried by this record.
     pub skills: Vec<PlannedSkill>,
+    /// Workspace fingerprint value carried by this record.
     pub workspace_fingerprint: String,
+    /// Required capabilities value carried by this record.
     pub required_capabilities: Vec<String>,
+    /// Backend evidence value carried by this record.
     pub backend_evidence: BackendEvidence,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+/// Optional built-in kit identity included in portable plan output.
 pub struct PortableKit {
+    /// Id value carried by this record.
     pub id: Option<String>,
+    /// Version value carried by this record.
     pub version: Option<u32>,
+    /// Hash value carried by this record.
     pub hash: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+/// Verification status and explanation for the selected backend and guest.
 pub struct BackendEvidence {
+    /// Backend value carried by this record.
     pub backend: String,
+    /// Guest value carried by this record.
     pub guest: String,
+    /// Verified value carried by this record.
     pub verified: bool,
+    /// Reason value carried by this record.
     pub reason: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+/// User-supplied values retained in the serialized plan document.
 pub struct RequestedRun {
+    /// Agent value carried by this record.
     pub agent: String,
+    /// Provider value carried by this record.
     pub provider: Option<String>,
+    /// Workspace value carried by this record.
     pub workspace: String,
+    /// Name value carried by this record.
     pub name: String,
+    /// Profile value carried by this record.
     pub profile: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+/// Values resolved from the request, profile, kit, workspace, and provider.
 pub struct ResolvedRun {
+    /// Run id value carried by this record.
     pub run_id: String,
+    /// Vm name value carried by this record.
     pub vm_name: String,
+    /// Backend value carried by this record.
     pub backend: String,
+    /// Guest value carried by this record.
     pub guest: String,
+    /// Image value carried by this record.
     pub image: String,
+    /// Image digest value carried by this record.
     pub image_digest: String,
+    /// Vcpus value carried by this record.
     pub vcpus: String,
+    /// Memory value carried by this record.
     pub memory: String,
+    /// Disk value carried by this record.
     pub disk: String,
+    /// Workspace value carried by this record.
     pub workspace: String,
+    /// Workspace fingerprint value carried by this record.
     pub workspace_fingerprint: String,
+    /// Workspace mode value carried by this record.
     pub workspace_mode: String,
+    /// Mounts value carried by this record.
     pub mounts: Vec<String>,
+    /// Profile id value carried by this record.
     pub profile_id: String,
+    /// Profile fingerprint value carried by this record.
     pub profile_fingerprint: String,
+    /// Kit id value carried by this record.
     pub kit_id: Option<String>,
+    /// Kit version value carried by this record.
     pub kit_version: Option<u32>,
+    /// Kit hash value carried by this record.
     pub kit_hash: Option<String>,
+    /// Skills value carried by this record.
     pub skills: Vec<PlannedSkill>,
+    /// Agent argv value carried by this record.
     pub agent_argv: Vec<String>,
+    /// Provider value carried by this record.
     pub provider: Option<PlannedProvider>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+/// Stable identity for a skill bundle selected for the run.
 pub struct PlannedSkill {
+    /// Id value carried by this record.
     pub id: String,
+    /// Version value carried by this record.
     pub version: u32,
+    /// Hash value carried by this record.
     pub hash: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+/// Public provider routing details included in a plan, without credentials.
 pub struct PlannedProvider {
+    /// Name value carried by this record.
     pub name: String,
+    /// Kind value carried by this record.
     pub kind: String,
+    /// Model value carried by this record.
     pub model: String,
+    /// Route value carried by this record.
     pub route: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+/// Network and agent policy intent included in the plan document.
 pub struct RunPolicy {
+    /// Network policy id value carried by this record.
     pub network_policy_id: String,
+    /// Network policy hash value carried by this record.
     pub network_policy_hash: String,
+    /// Grants value carried by this record.
     pub grants: Vec<String>,
+    /// Trust mode value carried by this record.
     pub trust_mode: String,
+    /// Evidence value carried by this record.
     pub evidence: String,
+    /// Agent policy file value carried by this record.
     pub agent_policy_file: Option<String>,
+    /// Agent policy hash value carried by this record.
     pub agent_policy_hash: Option<String>,
+    /// Agent policy rule count value carried by this record.
     pub agent_policy_rule_count: usize,
+    /// Agent policy enforcement value carried by this record.
     pub agent_policy_enforcement: String,
 }
 
 /// Stable sandbox provenance. Temporary proxy grants and session state do not
 /// belong here; the baseline security mode and policy profile do.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Stable provenance used to own, identify, and safely reuse an agent run.
 pub struct RunIdentity {
     /// Random 128-bit owner identifier; it is provenance, not a process lease.
     pub run_id: String,
+    /// Name value carried by this record.
     pub name: String,
+    /// Agent value carried by this record.
     pub agent: String,
+    /// Agent version value carried by this record.
     pub agent_version: String,
+    /// Provider id value carried by this record.
     pub provider_id: String,
+    /// Provider config fingerprint value carried by this record.
     pub provider_config_fingerprint: String,
+    /// Workspace value carried by this record.
     pub workspace: String,
+    /// Workspace commit value carried by this record.
     pub workspace_commit: String,
+    /// Workspace tree value carried by this record.
     pub workspace_tree: String,
+    /// Workspace snapshot sha256 value carried by this record.
     pub workspace_snapshot_sha256: String,
+    /// Workspace tracked file count value carried by this record.
     pub workspace_tracked_file_count: usize,
+    /// Workspace untracked file count value carried by this record.
     pub workspace_untracked_file_count: usize,
+    /// Workspace ignored file count value carried by this record.
     pub workspace_ignored_file_count: usize,
+    /// Profile manifest path value carried by this record.
     pub profile_manifest_path: String,
+    /// Profile id value carried by this record.
     pub profile_id: String,
+    /// Profile fingerprint value carried by this record.
     pub profile_fingerprint: String,
+    /// Image digest value carried by this record.
     pub image_digest: String,
+    /// Backend value carried by this record.
     pub backend: String,
+    /// Guest value carried by this record.
     pub guest: String,
+    /// Trust mode value carried by this record.
     pub trust_mode: String,
+    /// Policy profile id value carried by this record.
     pub policy_profile_id: String,
     #[serde(default)]
+    /// Policy hash value carried by this record.
     pub policy_hash: String,
     #[serde(default)]
+    /// Workspace fingerprint value carried by this record.
     pub workspace_fingerprint: String,
     #[serde(default)]
+    /// Kit id value carried by this record.
     pub kit_id: String,
     #[serde(default)]
+    /// Kit version value carried by this record.
     pub kit_version: u32,
     #[serde(default)]
+    /// Kit hash value carried by this record.
     pub kit_hash: String,
     #[serde(default)]
+    /// Skills value carried by this record.
     pub skills: Vec<crate::skills::Skill>,
 }
 
@@ -539,19 +687,30 @@ pub fn print_plan(ctx: &Ctx, options: RunOpts, json: bool) -> Result<i32> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// RunPhase data exposed by the run interface.
 pub enum RunPhase {
+    /// Prepared value.
     Prepared,
+    /// Creating value.
     Creating,
+    /// Created value.
     Created,
+    /// Bootstrapping value.
     Bootstrapping,
+    /// Ready value.
     Ready,
+    /// AgentRunning value.
     AgentRunning,
+    /// Failed value.
     Failed,
+    /// Stopped value.
     Stopped,
+    /// Archived value.
     Archived,
 }
 
 impl RunPhase {
+    /// Executes as str using validated run inputs.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Prepared => "prepared",
@@ -583,8 +742,11 @@ impl RunPhase {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// RunRecord data exposed by the run interface.
 pub struct RunRecord {
+    /// Phase value carried by this record.
     pub phase: RunPhase,
+    /// Identity value carried by this record.
     pub identity: RunIdentity,
 }
 
@@ -594,6 +756,9 @@ pub fn plan(ctx: &Ctx, options: &RunOpts) -> Result<RunPlan> {
     plan_inner(ctx, options, false)
 }
 
+/// Validate run inputs and resolve a plan without state writes or backend work.
+///
+/// Provider inspection is read-only, and reuse checks are intentionally skipped.
 pub fn plan_read_only(ctx: &Ctx, options: &RunOpts) -> Result<RunPlan> {
     plan_inner(ctx, options, true)
 }
@@ -840,6 +1005,10 @@ pub fn save_prepared_identity(state: &crate::state::State, identity: &RunIdentit
     save_run_record(&state.dir, identity, RunPhase::Prepared, true)
 }
 
+/// Persist a run record with the requested lifecycle phase.
+///
+/// When `create_only` is true, an existing record is an error; records are
+/// written atomically with private permissions.
 pub fn save_run_record(
     state_dir: &Path,
     identity: &RunIdentity,
@@ -886,6 +1055,9 @@ pub fn run_record_path(state_dir: &Path, name: &str) -> Result<PathBuf> {
     Ok(state_dir.join("agent-runs").join(name).join("run.toml"))
 }
 
+/// Load and validate a private persisted run record, if one exists.
+///
+/// Unsafe paths, unsupported schemas, and malformed provenance return errors.
 pub fn load_run_record(state_dir: &Path, name: &str) -> Result<Option<RunRecord>> {
     crate::security::check_vm_name(name)?;
     match fs::symlink_metadata(state_dir) {
@@ -1027,6 +1199,9 @@ fn ensure_state_root(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Advance an owned run through an allowed lifecycle transition.
+///
+/// The persisted run identifier must match `run_id`; invalid transitions fail.
 pub fn transition_run_phase(
     state_dir: &Path,
     name: &str,
@@ -1738,6 +1913,7 @@ fn ensure_guest_success(output: crate::guest_transport::ExecOutput, action: &str
     Ok(())
 }
 
+/// Return the path of the private runtime configuration for a named run.
 pub fn runtime_config_path(state_dir: &Path, name: &str) -> PathBuf {
     state_dir.join("agent-runs").join(name).join("runtime.json")
 }
@@ -1762,6 +1938,7 @@ fn attach_existing(ctx: &Ctx, identity: &RunIdentity) -> Result<i32> {
     crate::sandbox_session::attach(&runtime, &spec)
 }
 
+/// Attach to a live session only after confirming vmcrate ownership.
 pub fn attach_named(ctx: &Ctx, raw_name: &str) -> Result<i32> {
     let name = ctx.normalize_name(raw_name)?;
     let record = load_run_record(&ctx.state.dir, &name)?
@@ -1769,6 +1946,7 @@ pub fn attach_named(ctx: &Ctx, raw_name: &str) -> Result<i32> {
     attach_existing(ctx, &record.identity)
 }
 
+/// Apply a host-mediated egress grant or revocation to an owned run.
 pub fn policy(ctx: &Ctx, action: crate::cli::PolicyAction) -> Result<i32> {
     use crate::cli::PolicyAction;
     use std::time::Duration;
@@ -1831,7 +2009,7 @@ fn parse_minimum(value: &str, label: &str) -> Result<u64> {
 }
 
 #[cfg(unix)]
-fn check_free_space(path: &std::path::Path, minimum_gib: u64) -> Result<()> {
+fn check_free_space(path: &Path, minimum_gib: u64) -> Result<()> {
     let path = CString::new(path.as_os_str().as_bytes())?;
     // SAFETY: `path` is a live NUL-terminated C string and `stats` is a valid
     // writable statvfs structure. This is a read-only host filesystem query.

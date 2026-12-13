@@ -491,14 +491,14 @@ vm:
         let mut warnings = Vec::new();
         Compose::load(
             &dir.join("vmcrate-compose.yaml"),
-            &crate::envfile::EnvSource::default(),
+            &EnvSource::default(),
             &mut warnings,
         )
     }
 
     fn load_with_vars(content: &str, tag: &str, vars: &[(&str, &str)]) -> Result<Compose> {
         let dir = write_compose(tag, content);
-        let env = crate::envfile::EnvSource::from_vars(
+        let env = EnvSource::from_vars(
             vars.iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
@@ -556,7 +556,7 @@ vm:
     cpu: ${VMCRATE_STACK_TEST_CPU}
 ",
         );
-        let env = crate::envfile::EnvSource::default();
+        let env = EnvSource::default();
         let mut warnings = Vec::new();
         let c = Compose::load(&dir.join("vmcrate-compose.yaml"), &env, &mut warnings).unwrap();
         assert_eq!(c.vms[0].cpu.as_deref(), Some(""));

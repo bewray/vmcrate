@@ -1,4 +1,5 @@
 // Network policy integration tests use Unix file modes and sockets.
+//! Network policy parsing and enforcement tests.
 #![cfg(unix)]
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};

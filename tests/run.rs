@@ -1,3 +1,4 @@
+//! CLI parsing tests for run and workspace options.
 use clap::Parser;
 use vmcrate::cli::{Cli, Cmd};
 

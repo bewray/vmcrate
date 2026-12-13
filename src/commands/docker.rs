@@ -15,6 +15,7 @@ use std::time::Duration;
 
 const GUEST_SOCKET: &str = "/tmp/vmcrate-docker.sock";
 
+/// Enable or disable forwarding of the host Docker socket for a VM.
 pub fn run(ctx: &Ctx, raw_name: &str, enable: bool) -> Result<i32> {
     let name = ctx.normalize_name(raw_name)?;
     ctx.state.require_vm(&name)?;
@@ -122,6 +123,7 @@ fn parse_endpoint(endpoint: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Whether Docker socket forwarding is enabled in the VM metadata.
 pub fn enabled(ctx: &Ctx, name: &str) -> bool {
     ctx.state
         .conf_value(name, "DOCKER_ACCESS", "no")
@@ -269,6 +271,7 @@ fn process_alive(pid: u32) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// Whether a recorded SSH forwarding process is still active for the VM.
 pub fn forward_active(state: &crate::state::State, name: &str) -> bool {
     let Ok(src) = fs::read_to_string(pid_path(state, name)) else {
         return false;
@@ -276,6 +279,7 @@ pub fn forward_active(state: &crate::state::State, name: &str) -> bool {
     ForwardRecord::parse(&src).is_some_and(|record| forward_matches(&record))
 }
 
+/// Stop the recorded SSH forwarding process, if one is active.
 pub fn stop_forward(state: &crate::state::State, name: &str) {
     let path = pid_path(state, name);
     if let Ok(src) = fs::read_to_string(&path)
@@ -325,6 +329,7 @@ fn remove_guest_socket(ctx: &Ctx, name: &str) {
     }
 }
 
+/// Stop Docker socket forwarding and remove its guest socket.
 pub fn stop(ctx: &Ctx, name: &str) {
     stop_forward(&ctx.state, name);
     remove_guest_socket(ctx, name);

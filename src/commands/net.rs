@@ -4,6 +4,7 @@ use crate::cli::NetPairAction;
 use crate::ctx::Ctx;
 use anyhow::Result;
 
+/// Pair or unpair guest-to-guest network trust.
 pub fn run(ctx: &Ctx, action: NetPairAction) -> Result<i32> {
     match action {
         NetPairAction::Pair { a, b, push_key } => {

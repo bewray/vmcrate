@@ -1,3 +1,4 @@
+//! Security regression tests for delegated VM operations.
 #![cfg(unix)]
 
 mod common;

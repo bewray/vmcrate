@@ -1,4 +1,5 @@
 // Guest transport tests create Unix executable shims and inspect file modes.
+//! Guest transport behavior tests using a fake Tart executable.
 #![cfg(unix)]
 
 use std::ffi::OsString;

@@ -1,3 +1,4 @@
+//! CLI integration tests for delegated VM commands.
 #![cfg(unix)]
 
 mod common;

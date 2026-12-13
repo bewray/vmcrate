@@ -1,3 +1,4 @@
+//! CLI parsing tests for listing VM runs.
 use clap::Parser;
 use vmcrate::cli::{Cli, Cmd, RunsAction};
 

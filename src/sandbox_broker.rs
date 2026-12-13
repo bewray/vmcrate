@@ -15,7 +15,7 @@ use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::ErrorKind;
 use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1073,12 +1073,11 @@ fn network_worker_with<R, C>(
                         .ok_or_else(|| anyhow::anyhow!("network sequence overflow"))?;
                 }
                 Err(e)
-                    if e.kind() == std::io::ErrorKind::WouldBlock
-                        || e.kind() == std::io::ErrorKind::Interrupted => {}
+                    if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => {}
                 Err(e) => return Err(e).context("network grant stream read failed"),
             }
         }
-        let _ = socket.shutdown(std::net::Shutdown::Both);
+        let _ = socket.shutdown(Shutdown::Both);
         Ok(())
     })();
     if result.is_err() {
@@ -1113,10 +1112,8 @@ fn write_socket(stream: &mut TcpStream, mut bytes: &[u8], deadline: Instant) -> 
         match stream.write(bytes) {
             Ok(0) => bail!("network stream closed"),
             Ok(n) => bytes = &bytes[n..],
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(5))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(5)),
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
             Err(e) => return Err(e).context("network grant stream write failed"),
         }
     }
@@ -1900,7 +1897,7 @@ fn read_curl_with_deadline(
         let ready = unsafe { libc::poll(&mut descriptor, 1, timeout_ms) };
         if ready < 0 {
             let error = std::io::Error::last_os_error();
-            if error.kind() == std::io::ErrorKind::Interrupted {
+            if error.kind() == ErrorKind::Interrupted {
                 continue;
             }
             return Err(error).context("cannot poll provider response");
@@ -1911,8 +1908,8 @@ fn read_curl_with_deadline(
         match reader.read(buffer) {
             Ok(size) => return Ok(size),
             Err(error)
-                if error.kind() == std::io::ErrorKind::WouldBlock
-                    || error.kind() == std::io::ErrorKind::Interrupted =>
+                if error.kind() == ErrorKind::WouldBlock
+                    || error.kind() == ErrorKind::Interrupted =>
             {
                 continue;
             }
@@ -2192,7 +2189,7 @@ impl OpenOptionsModeExt for OpenOptions {
     }
 }
 
-struct ProviderLock(std::fs::File);
+struct ProviderLock(fs::File);
 #[cfg(unix)]
 impl ProviderLock {
     fn acquire(root: &Path, id: &str) -> Result<Self> {

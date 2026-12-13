@@ -13,6 +13,7 @@ fn policy_path() -> Result<PathBuf> {
     Ok(crate::platform::home_dir().join(".config/vmcrate/delegation.toml"))
 }
 
+/// Run a command through the host-admitted delegation path.
 pub fn run(
     ctx: &Ctx,
     raw_vm: &str,

@@ -24,23 +24,28 @@ const BACKDROP: &str = include_str!("../../docs/assets/tui-bg.txt");
 const BACKDROP_WIDTH: usize = 70;
 const BACKDROP_HEIGHT: usize = 30;
 
+/// Color constants used by the terminal dashboard.
 pub mod theme {
     use crossterm::style::Color;
+    /// Warm highlight color for active selections and running states.
     pub const ACCENT: Color = Color::Rgb {
         r: 217,
         g: 119,
         b: 87,
     };
+    /// Primary foreground color.
     pub const TEXT: Color = Color::Rgb {
         r: 236,
         g: 230,
         b: 220,
     };
+    /// Secondary foreground color.
     pub const MUTED: Color = Color::Rgb {
         r: 120,
         g: 113,
         b: 108,
     };
+    /// Low emphasis foreground color.
     pub const DIM: Color = Color::Rgb {
         r: 95,
         g: 88,
@@ -48,6 +53,7 @@ pub mod theme {
     };
 }
 
+/// Color used to distinguish running VMs from other states.
 pub fn state_color(state: &str) -> crossterm::style::Color {
     if state.eq_ignore_ascii_case("running") {
         theme::ACCENT
@@ -55,13 +61,114 @@ pub fn state_color(state: &str) -> crossterm::style::Color {
         theme::MUTED
     }
 }
+/// Prefix marker for the selected row.
 pub fn selection_prefix(selected: bool) -> &'static str {
     if selected { "▸ " } else { "  " }
 }
+/// Width reserved for a separator after its content.
 pub fn separator_width(content_width: usize) -> usize {
     content_width
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Width allocation for the dashboard's two panes.
+pub struct PaneWidths {
+    /// Width of the VM list pane.
+    pub left: usize,
+    /// Column position of the divider, when the layout has two panes.
+    pub divider: Option<usize>,
+    /// Width of the event or log pane.
+    pub right: usize,
+}
+
+/// Divide a terminal width into VM and detail panes.
+pub fn pane_widths(width: usize) -> PaneWidths {
+    if width < 80 {
+        return PaneWidths {
+            left: width,
+            divider: None,
+            right: 0,
+        };
+    }
+    let left = 58.min(width / 2).min(width.saturating_sub(40));
+    PaneWidths {
+        left,
+        divider: Some(left),
+        right: width.saturating_sub(left + 1),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Width allocation for columns in the VM list.
+pub struct ColumnWidths {
+    /// VM name column width.
+    pub name: usize,
+    /// State column width.
+    pub state: usize,
+    /// Backend column width.
+    pub backend: usize,
+    /// VM mode column width.
+    pub mode: usize,
+    /// IP address column width.
+    pub ip: usize,
+    /// Mount count column width.
+    pub mounts: usize,
+}
+
+/// Fit VM list columns within the left pane width.
+pub fn column_widths(left: usize) -> ColumnWidths {
+    // Two marker cells and five separators are part of the pane budget.
+    let mut room = left.saturating_sub(2 + 5 + 12);
+    let mut take = |wanted: usize| {
+        let n = wanted.min(room);
+        room -= n;
+        n
+    };
+    let state = take(9);
+    let backend = take(8);
+    let mode = take(6);
+    let ip = take(15);
+    let mounts = take(7);
+    ColumnWidths {
+        name: 12 + room,
+        state,
+        backend,
+        mode,
+        ip,
+        mounts,
+    }
+}
+
+/// Return a moving character window, wrapping the offset within the value.
+pub fn sliding_window(value: &str, visible: usize, offset: usize) -> String {
+    if visible == 0 {
+        return String::new();
+    }
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() <= visible {
+        return value.to_string();
+    }
+    let max_offset = chars.len().saturating_sub(visible);
+    let start = offset % max_offset.max(1);
+    chars[start..start + visible].iter().collect()
+}
+
+/// Truncate text to a character width, using an ellipsis when needed.
+pub fn truncate(value: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() <= width {
+        return value.to_string();
+    }
+    if width == 1 {
+        return "…".to_string();
+    }
+    chars[..width - 1].iter().collect::<String>() + "…"
+}
+
+/// Center the backdrop horizontally and within the dashboard body vertically.
 pub fn backdrop_offset(width: usize, height: usize) -> (usize, usize) {
     if !backdrop_fits(height) {
         return (width.saturating_sub(BACKDROP_WIDTH) / 2, 3);
@@ -71,10 +178,12 @@ pub fn backdrop_offset(width: usize, height: usize) -> (usize, usize) {
     (width.saturating_sub(BACKDROP_WIDTH) / 2, y_start)
 }
 
+/// Whether the terminal is tall enough to show the full backdrop.
 pub fn backdrop_fits(height: usize) -> bool {
     height >= BACKDROP_HEIGHT + 4
 }
 
+/// Normalize unknown state labels for display.
 pub fn state_text(state: &str) -> &str {
     if state == "?" || state.eq_ignore_ascii_case("unknown") {
         "UNKNOWN"
@@ -83,10 +192,12 @@ pub fn state_text(state: &str) -> &str {
     }
 }
 
+/// Whether the backdrop is visible without a selected VM log or active filter.
 pub fn backdrop_visible(has_log: bool, filter: &str) -> bool {
     !has_log && filter.is_empty()
 }
 
+/// Apply a key to the active filter and return the resulting action.
 pub fn filter_key(filter: &mut String, key: KeyCode) -> FilterAction {
     match key {
         KeyCode::Esc => {
@@ -107,10 +218,15 @@ pub fn filter_key(filter: &mut String, key: KeyCode) -> FilterAction {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Result of handling a key while editing the VM filter.
 pub enum FilterAction {
+    /// The filter text changed.
     Changed,
+    /// Filtering was cancelled and the text cleared.
     Cancel,
+    /// The current filter was submitted.
     Apply,
+    /// The key did not affect filtering.
     Ignored,
 }
 
@@ -156,8 +272,11 @@ struct App {
     refresh: Duration,
     no_color: bool,
     filter: Option<String>,
+    marquee: usize,
 }
 
+/// Run the interactive VM dashboard until the user quits.
+/// Run the interactive terminal dashboard.
 pub fn run(ctx: &Ctx, refresh: Option<u64>, vm: Option<String>, no_color: bool) -> Result<i32> {
     // Terminal probe: libc isatty on Unix, the std `IsTerminal` trait
     // elsewhere (the same kernel query, no unsafe, same fail-closed error).
@@ -185,6 +304,7 @@ pub fn run(ctx: &Ctx, refresh: Option<u64>, vm: Option<String>, no_color: bool) 
         refresh: refresh_interval(refresh),
         no_color,
         filter: None,
+        marquee: 0,
     };
     app.refresh(ctx);
     let mut needs_draw = true;
@@ -246,6 +366,7 @@ pub fn run(ctx: &Ctx, refresh: Option<u64>, vm: Option<String>, no_color: bool) 
 
 impl App {
     fn refresh(&mut self, ctx: &Ctx) {
+        self.marquee = self.marquee.wrapping_add(1);
         self.rows = collect_rows(ctx);
         if self.selected >= self.rows.len() {
             self.selected = self.rows.len().saturating_sub(1);
@@ -262,8 +383,11 @@ impl App {
         let (width, height) = crossterm::terminal::size()?;
         let width = width as usize;
         let height = height as usize;
-        let left_width = (width / 2).max(28).min(width.saturating_sub(1));
-        let right_width = width.saturating_sub(left_width + 1);
+        let panes = pane_widths(width);
+        let left_width = panes.left;
+        let right_width = panes.right;
+        let split = panes.divider.is_some();
+        let cols = column_widths(left_width);
         let mut out = stdout();
         execute!(out, Hide, MoveTo(0, 0), Clear(ClearType::All))?;
 
@@ -311,30 +435,63 @@ impl App {
             Some(vm) => format!("LOGS {vm}"),
             None => "EVENTS".to_string(),
         };
-        let header = format!(
-            "{:<lw$} {}",
-            truncate("NAME / STATE / BACKEND / MODE / IP / MOUNTS", left_width),
-            truncate(&right_title, right_width),
-            lw = left_width
-        );
         execute!(out, MoveTo(0, 1), Clear(ClearType::CurrentLine))?;
         execute!(out, SetForegroundColor(theme::ACCENT))?;
-        write!(out, "{header}")?;
+        if split {
+            write!(
+                out,
+                "{}",
+                truncate("NAME / STATE / BACKEND / MODE / IP / MOUNTS", left_width)
+            )?;
+            execute!(out, MoveTo((left_width + 1) as u16, 1))?;
+            write!(out, "{}", truncate(&right_title, right_width))?;
+        } else {
+            write!(
+                out,
+                "{}",
+                truncate("NAME / STATE / BACKEND / MODE / IP / MOUNTS", width)
+            )?;
+        }
         execute!(out, MoveTo(0, 2), Clear(ClearType::CurrentLine))?;
         execute!(out, SetForegroundColor(theme::MUTED))?;
         write!(out, "{}", "─".repeat(separator_width(width)))?;
+        if split {
+            for y in 0..height.saturating_sub(1) {
+                execute!(out, MoveTo(left_width as u16, y as u16))?;
+                write!(out, "│")?;
+            }
+        }
         execute!(out, ResetColor)?;
 
         let body = height.saturating_sub(4);
+        let stacked_rows = body / 2;
         for index in 0..body {
             execute!(out, MoveTo(0, (index + 3) as u16))?;
-            let row = self.filtered_rows().get(index).copied();
-            let right = if self.log_vm.is_some() {
-                self.log_lines.get(index).cloned().unwrap_or_default()
+            let row_index = if split || index < stacked_rows {
+                Some(index)
             } else {
-                self.events.get(index).cloned().unwrap_or_default()
+                None
             };
-            let selected = row.is_some() && index == self.selected;
+            let row = row_index.and_then(|i| self.filtered_rows().get(i).copied());
+            let right_index = if split {
+                Some(index)
+            } else if index >= stacked_rows {
+                Some(index - stacked_rows)
+            } else {
+                None
+            };
+            let right = if self.log_vm.is_some() {
+                right_index
+                    .and_then(|i| self.log_lines.get(i))
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                right_index
+                    .and_then(|i| self.events.get(i))
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            let selected = row.is_some() && row_index == Some(self.selected);
             let has_content = row.is_some() || !right.is_empty();
             if has_content {
                 execute!(out, Clear(ClearType::CurrentLine))?;
@@ -345,28 +502,54 @@ impl App {
                     if !self.no_color {
                         execute!(out, SetForegroundColor(name_color))?;
                     }
+                    let name = if selected {
+                        sliding_window(&row.name, cols.name, self.marquee)
+                    } else {
+                        truncate(&row.name, cols.name)
+                    };
                     write!(
                         out,
-                        "{}{}",
+                        "{}{:<nw$}",
                         selection_prefix(selected),
-                        truncate(&row.name, 18)
+                        name,
+                        nw = cols.name
                     )?;
                     if !self.no_color {
                         execute!(out, SetForegroundColor(state_color(&row.state)))?;
                     }
-                    write!(out, " {:<7}", truncate(state_text(&row.state), 7))?;
+                    write!(
+                        out,
+                        " {:<sw$}",
+                        truncate(state_text(&row.state), cols.state),
+                        sw = cols.state
+                    )?;
                     if !self.no_color {
                         execute!(out, SetForegroundColor(theme::MUTED))?;
                     }
                     write!(
                         out,
-                        " {:<8} {:<6} {:<15} {}",
-                        row.backend, row.mode, row.ip, row.mounts
+                        " {:<bw$} {:<mw$} {:<iw$} {:<mw2$}",
+                        truncate(&row.backend, cols.backend),
+                        truncate(&row.mode, cols.mode),
+                        truncate(&row.ip, cols.ip),
+                        row.mounts,
+                        bw = cols.backend,
+                        mw = cols.mode,
+                        iw = cols.ip,
+                        mw2 = cols.mounts
                     )?;
-                } else {
+                    if split {
+                        execute!(out, MoveTo(left_width as u16, (index + 3) as u16))?;
+                        write!(out, "│")?;
+                    }
+                } else if split || row_index.is_some() {
                     write!(out, "{}", " ".repeat(left_width))?;
                 }
-                write!(out, " ")?;
+                if split {
+                    execute!(out, MoveTo((left_width + 1) as u16, (index + 3) as u16))?;
+                } else if row_index.is_some() {
+                    write!(out, " ")?;
+                }
                 if let Some((timestamp, message)) = right.split_once(' ') {
                     if !self.no_color {
                         execute!(out, SetForegroundColor(theme::MUTED))?;
@@ -378,13 +561,21 @@ impl App {
                     write!(
                         out,
                         "{}",
-                        truncate(message, right_width.saturating_sub(timestamp.len() + 1))
+                        truncate(
+                            message,
+                            (if split { right_width } else { width })
+                                .saturating_sub(timestamp.len() + 1)
+                        )
                     )?;
                 } else {
                     if !self.no_color {
                         execute!(out, SetForegroundColor(theme::TEXT))?;
                     }
-                    write!(out, "{}", truncate(&right, right_width))?;
+                    write!(
+                        out,
+                        "{}",
+                        truncate(&right, if split { right_width } else { width })
+                    )?;
                 }
                 write!(out, "\r\n")?;
                 execute!(out, ResetColor)?;
@@ -558,19 +749,6 @@ fn read_log_tail(ctx: &Ctx, name: &str, limit: usize) -> Vec<String> {
         .iter()
         .map(|line| crate::ui::display_safe(line))
         .collect()
-}
-
-fn truncate(value: &str, width: usize) -> String {
-    if width == 0 {
-        return String::new();
-    }
-    let mut chars = value.chars();
-    let mut out: String = chars.by_ref().take(width).collect();
-    if chars.next().is_some() {
-        out.pop();
-        out.push('…');
-    }
-    out
 }
 
 #[cfg(test)]

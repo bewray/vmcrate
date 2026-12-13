@@ -15,8 +15,9 @@ use std::process::Command;
 
 /// Refresh one sanitized mount copy: `rsync -a --delete` with anchored
 /// exclusions for every secret found.
+/// Refresh a sanitized, read-only copy of a VM mount while excluding secrets.
 pub fn sync_mount(cfg: &Config, state: &State, name: &str, m: &Mount) -> Result<()> {
-    crate::security::check_mount_alias(&m.alias)?;
+    security::check_mount_alias(&m.alias)?;
     let dst = state.sync_dir(name, &m.alias);
     std::fs::create_dir_all(&dst)
         .with_context(|| format!("cannot create the copy directory {}", dst.display()))?;
@@ -55,7 +56,7 @@ pub fn sync_mount(cfg: &Config, state: &State, name: &str, m: &Mount) -> Result<
 mod tests {
     use super::*;
     use crate::config::split_patterns;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn cfg() -> Config {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
@@ -93,7 +94,7 @@ mod tests {
         // verify the rsync exclusion building via a dry run of scan_exclusions
         let c = cfg();
         let home = std::env::var("HOME").unwrap();
-        let dev = std::path::Path::new(&home).join("Dev");
+        let dev = Path::new(&home).join("Dev");
         let root = crate::testutil::TempDir::new(&dev, "vmcrate-sanitize-test");
         let proj = root.join("proj");
         std::fs::create_dir_all(proj.join(".ssh")).unwrap();

@@ -464,7 +464,7 @@ impl Env {
                 // feed the text via a temp file — more reliable than piped
                 let f = self.tmp.join("stdin.txt");
                 fs::write(&f, t).unwrap();
-                cmd.stdin(std::fs::File::open(&f).unwrap());
+                cmd.stdin(fs::File::open(&f).unwrap());
             }
             (None, Some(s)) => {
                 cmd.stdin(s);

@@ -7,6 +7,7 @@ use crate::ui;
 use anyhow::{Context, Result, bail};
 use std::process::{Command, Stdio};
 
+/// Check the selected backend and initialize host prerequisites.
 pub fn run(ctx: &Ctx, selected: Option<crate::backends::BackendKind>) -> Result<i32> {
     let mut cfg = ctx.cfg.clone();
     if let Some(kind) = selected {

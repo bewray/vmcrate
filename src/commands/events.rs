@@ -21,6 +21,7 @@ struct EventRecord {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Search and display recorded guest and egress events.
 pub fn run(
     ctx: &Ctx,
     vm: Option<String>,

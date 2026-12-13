@@ -8,14 +8,22 @@ use crate::{
 use anyhow::{Result, bail};
 use serde::Serialize;
 
+/// Capabilities claimed by a sandbox profile.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct Capabilities {
+    /// Guest graphical session support.
     pub gui: bool,
+    /// Rosetta translation support.
     pub rosetta: bool,
+    /// Host directory mounts.
     pub host_mounts: bool,
+    /// Host Docker socket forwarding.
     pub docker_forward: bool,
+    /// Managed guest networking.
     pub managed_networking: bool,
+    /// Nested virtualization.
     pub nested_virt: bool,
+    /// VM snapshots.
     pub snapshots: bool,
 }
 
@@ -61,17 +69,26 @@ impl VmMode {
     }
 }
 
+/// A named sandbox profile and its host and guest requirements.
 #[derive(Debug, Clone, Copy)]
 pub struct SandboxProfile {
+    /// Stable profile name.
     pub name: &'static str,
+    /// VM backend driver.
     pub backend: BackendKind,
     /// The machine mode this profile targets (M1.4): derived from the driver.
     pub mode: VmMode,
+    /// Guest operating system.
     pub guest: GuestOs,
+    /// Supported host label or reservation marker.
     pub host: &'static str,
+    /// Config key for the profile's default image.
     pub default_image_key: &'static str,
+    /// Advertised profile capabilities.
     pub capabilities: Capabilities,
+    /// Whether the profile is reserved.
     pub reserved: bool,
+    /// Whether the profile requires Rosetta.
     pub rosetta_required: bool,
 }
 
@@ -136,6 +153,7 @@ const MICRO_CAPS: Capabilities = Capabilities {
 
 // nested virtualization and VM snapshots are false because the source and docs
 // do not verify these as vmcrate capabilities.
+/// Known supported and reserved sandbox profiles.
 pub const PROFILES: &[SandboxProfile] = &[
     SandboxProfile {
         name: "tart-macos",
@@ -225,17 +243,27 @@ pub const PROFILES: &[SandboxProfile] = &[
 ];
 
 #[derive(Debug, Serialize)]
+/// Availability information for one sandbox profile.
 pub struct CatalogEntry {
+    /// Profile identifier.
     pub name: &'static str,
+    /// Backend driver spelling.
     pub backend: &'static str,
+    /// Guest operating system spelling.
     pub guest: &'static str,
+    /// Host requirement label.
     pub host: &'static str,
+    /// Whether the profile can currently be selected.
     pub available: bool,
+    /// Reason the profile is unavailable, if any.
     pub reason: Option<String>,
+    /// Config key for the profile's default image.
     pub default_image_key: &'static str,
+    /// Capabilities advertised for this profile.
     pub capabilities: Capabilities,
 }
 
+/// Return profile availability for the current configuration.
 pub fn catalog(cfg: &Config) -> Vec<CatalogEntry> {
     let available_backends = crate::api::available_backends(cfg);
     PROFILES
@@ -269,6 +297,7 @@ pub fn catalog(cfg: &Config) -> Vec<CatalogEntry> {
         .collect()
 }
 
+/// Resolve a profile name or explain why it is unknown or unavailable.
 pub fn resolve(name: &str, cfg: &Config) -> Result<&'static SandboxProfile> {
     let p = PROFILES.iter().find(|p| p.name == name).ok_or_else(|| {
         anyhow::anyhow!(
@@ -302,6 +331,7 @@ pub fn resolve(name: &str, cfg: &Config) -> Result<&'static SandboxProfile> {
     Ok(p)
 }
 
+/// Return a display label for the detected host operating system.
 pub fn host_label() -> &'static str {
     match crate::platform::detect_host() {
         HostOs::Macos => "macOS",

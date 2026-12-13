@@ -493,7 +493,7 @@ OCI    ghcr.io/cirruslabs/macos-tahoe-base:latest   50 GB 33 GB 10 hours ago sto
                 m("/Users/u/Dev/proj", "proj", ""),
                 m("/Users/u/docs", "ref", "ro"),
             ],
-            std::path::Path::new("/sync"),
+            Path::new("/sync"),
         );
         assert_eq!(
             args,
@@ -512,7 +512,7 @@ OCI    ghcr.io/cirruslabs/macos-tahoe-base:latest   50 GB 33 GB 10 hours ago sto
             "linux",
             "yes",
             &[m("/h/x", "x", "ro,force")],
-            std::path::Path::new("/sync"),
+            Path::new("/sync"),
         );
         // force never reaches the args — it is a policy flag, not a tart one
         assert_eq!(args, vec!["--rosetta", "rosetta", "--dir=x:/h/x:ro"]);
@@ -526,7 +526,7 @@ OCI    ghcr.io/cirruslabs/macos-tahoe-base:latest   50 GB 33 GB 10 hours ago sto
             "macos",
             "no",
             &[m("/Users/u/Dev/proj", "proj", "sanitize")],
-            std::path::Path::new("/state/sync/sandbox-x"),
+            Path::new("/state/sync/sandbox-x"),
         );
         assert_eq!(
             args,
@@ -539,8 +539,7 @@ OCI    ghcr.io/cirruslabs/macos-tahoe-base:latest   50 GB 33 GB 10 hours ago sto
         // macos + rosetta=yes must NOT produce the tart --rosetta flag
         // (create warns about the mismatch and only stores ROSETTA=yes for
         // linux guests — this unit pins the backend side of that contract)
-        let args =
-            TartBackend.build_run_args(true, "macos", "yes", &[], std::path::Path::new("/sync"));
+        let args = TartBackend.build_run_args(true, "macos", "yes", &[], Path::new("/sync"));
         assert!(args.is_empty(), "{args:?}");
     }
 }

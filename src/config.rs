@@ -22,13 +22,19 @@ use std::{env, fs};
 /// with the refresh token.
 #[derive(Debug, Clone)]
 pub struct OauthProvider {
+    /// Provider key used in configuration.
     pub name: String,
+    /// OAuth client identifier.
     pub client_id: String,
+    /// OAuth client secret, if required by the provider.
     pub client_secret: String,
+    /// Authorization endpoint URL.
     pub auth_url: String,
+    /// Token exchange endpoint URL.
     pub token_url: String,
     /// RFC 7009 revocation endpoint when the provider publishes one.
     pub revocation_url: String,
+    /// Requested OAuth scopes.
     pub scopes: Vec<String>,
 }
 
@@ -59,13 +65,18 @@ const DEF_SECRET_POLICY: &str = "deny";
 const DEF_SECRET_SCAN_DEPTH: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Action taken when secret-like files appear in a workspace mount.
 pub enum SecretPolicy {
+    /// Reject the operation when a secret pattern matches.
     Deny,
+    /// Allow the operation and report matching paths.
     Warn,
 }
 
+/// Resolved vmcrate settings from defaults, file configuration, and environment.
 #[derive(Debug, Clone)]
 pub struct Config {
+    /// Tart executable path or name.
     pub tart_bin: String,
     /// The vetu backend binary (VETU_BIN; only meaningful with BACKEND=vetu).
     pub vetu_bin: String,
@@ -88,26 +99,40 @@ pub struct Config {
     pub backend: BackendKind,
     /// Interface language for user-facing output (LOCALE; VMCRATE_LOCALE).
     pub locale: Locale,
+    /// Prefix automatically applied to short VM names.
     pub vm_name_prefix: String,
     /// Per-guest default images (IMAGE_MACOS / IMAGE_LINUX); macos follows
     /// the legacy DEFAULT_IMAGE key when unset, so old configs keep working.
     pub image_macos: String,
+    /// Default image for Linux guests.
     pub image_linux: String,
+    /// Default guest OS for newly created VMs.
     pub default_os: String,
+    /// Default SSH user for guests.
     pub default_ssh_user: String,
+    /// Default SSH password for guests.
     pub default_ssh_password: String,
+    /// Default virtual CPU count.
     pub default_cpu: String,
+    /// Default memory in MiB.
     pub default_memory_mb: String,
+    /// Default disk size in GiB.
     pub default_disk_gb: String,
     /// Mount whitelist: the raw string (for messages) and the parsed paths.
     pub allowed_mount_roots_raw: String,
+    /// Parsed host paths permitted as mount roots.
     pub allowed_mount_roots: Vec<PathBuf>,
+    /// Timeout in seconds for waiting for a guest IP address.
     pub ip_wait_seconds: u64,
+    /// Glob patterns used to identify secret-like files.
     pub secret_patterns: Vec<String>,
+    /// Policy applied when secret-like files are found.
     pub secret_policy: SecretPolicy,
+    /// Maximum directory depth for secret scanning.
     pub secret_scan_depth: usize,
     /// Auto-update of sandbox Host entries in ~/.ssh/config (SSH_CONFIG_SYNC).
     pub ssh_config_sync: bool,
+    /// Directory for vmcrate state and private credentials.
     pub state_dir: PathBuf,
     /// Raw `OAUTH_*` keys collected from config.toml and the environment —
     /// assembled into providers on demand by [`Config::oauth_provider`] (an
@@ -253,6 +278,7 @@ fn oauth_catalog(name: &str) -> Option<[&'static str; 3]> {
     }
 }
 
+/// Add `prefix` to a name unless it is already present.
 pub fn normalize_name(prefix: &str, raw: &str) -> String {
     if raw.starts_with(prefix) {
         raw.to_string()
@@ -414,7 +440,7 @@ impl RawConfig {
         };
         // unset → the system LANG decides (ru* → Russian, else English)
         let locale = match self.locale.as_deref() {
-            None => Locale::from_lang(std::env::var("LANG").ok().as_deref()),
+            None => Locale::from_lang(env::var("LANG").ok().as_deref()),
             Some(s) => {
                 Locale::parse(s).ok_or_else(|| anyhow::anyhow!("LOCALE='{s}': must be en or ru"))?
             }
@@ -607,18 +633,12 @@ mod tests {
     fn backend_key_parses_and_fails_closed() {
         let mut raw = RawConfig::default();
         raw.set_by_key("BACKEND", "tart".to_string());
-        assert_eq!(
-            raw.resolve().unwrap().backend,
-            crate::backends::BackendKind::Tart
-        );
+        assert_eq!(raw.resolve().unwrap().backend, BackendKind::Tart);
 
         // reserved kinds parse — they fail closed at the first backend call
         let mut raw = RawConfig::default();
         raw.set_by_key("BACKEND", "avf".to_string());
-        assert_eq!(
-            raw.resolve().unwrap().backend,
-            crate::backends::BackendKind::Avf
-        );
+        assert_eq!(raw.resolve().unwrap().backend, BackendKind::Avf);
 
         // unknown values are rejected by the config layer itself
         let mut raw = RawConfig::default();
@@ -639,7 +659,7 @@ mod tests {
     fn locale_key_parses_and_fails_closed() {
         let mut raw = RawConfig::default();
         raw.set_by_key("LOCALE", "ru".to_string());
-        assert_eq!(raw.resolve().unwrap().locale, crate::i18n::Locale::Ru);
+        assert_eq!(raw.resolve().unwrap().locale, Locale::Ru);
 
         let mut raw = RawConfig::default();
         raw.set_by_key("LOCALE", "de".to_string());
@@ -672,10 +692,9 @@ mod tests {
 
     #[test]
     fn toml_keys_map_and_booleans_stringify() {
-        let dir =
-            crate::testutil::TempDir::new(std::path::Path::new(&std::env::temp_dir()), "toml");
+        let dir = crate::testutil::TempDir::new(Path::new(&env::temp_dir()), "toml");
         let f = dir.path().join("c.toml");
-        std::fs::write(
+        fs::write(
             &f,
             "ssh_config_sync = false\nstate_dir = \"/s\"\nip_wait_seconds = 5\n",
         )
@@ -824,7 +843,7 @@ mod tests {
         let mut raw = RawConfig::default();
         raw.set_by_key("BACKEND", "micro".to_string());
         let cfg = raw.resolve().unwrap();
-        assert_eq!(cfg.backend, crate::backends::BackendKind::Micro);
+        assert_eq!(cfg.backend, BackendKind::Micro);
         assert_eq!(cfg.default_os, "linux");
 
         // the removed spellings still fail closed with the removal message

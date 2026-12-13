@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 
 const DEFAULT_FILES: &[&str] = &["vmcrate-compose.yaml", "vmcrate-compose.yml"];
+/// Run a compose action against the selected project file.
 pub fn run(
     ctx: &Ctx,
     file: Option<&str>,
@@ -67,10 +68,7 @@ pub fn run(
 /// Load the project: the compose file plus its `.env` (or an explicit
 /// --env-file). Warnings come back for the caller to print — the domain
 /// layer collects them, the adapter decides how they reach the user.
-fn load_project(
-    path: &Path,
-    env_file: Option<&str>,
-) -> Result<(Compose, crate::envfile::EnvSource, Vec<String>)> {
+fn load_project(path: &Path, env_file: Option<&str>) -> Result<(Compose, EnvSource, Vec<String>)> {
     if !path.is_file() {
         bail!(
             "no compose file at {} — create one (see wiki/compose.md) or pass -f",
@@ -771,8 +769,7 @@ mod tests {
     fn relative_mounts_resolve_against_the_compose_dir() {
         // never std::env::temp_dir(): macOS canonicalizes it into a system zone
         let base = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        let dir =
-            crate::testutil::TempDir::new(&std::path::Path::new(&base).join("Dev"), "vmcrate-abs");
+        let dir = crate::testutil::TempDir::new(&Path::new(&base).join("Dev"), "vmcrate-abs");
         let proj = dir.path().join("project");
         std::fs::create_dir_all(&proj).unwrap();
         let specs = vec![

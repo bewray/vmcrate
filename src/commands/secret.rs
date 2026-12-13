@@ -6,6 +6,7 @@ use crate::ui;
 use anyhow::{Context as _, Result};
 use std::io::Read;
 
+/// Set, list, remove, push, or wipe VM secrets.
 pub fn run(ctx: &Ctx, raw_name: &str, action: Option<SecretAction>) -> Result<i32> {
     let name = ctx.normalize_name(raw_name)?;
     ctx.state.require_vm(&name)?;

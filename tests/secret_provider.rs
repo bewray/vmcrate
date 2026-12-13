@@ -1,4 +1,5 @@
 // Secret provider tests create Unix executable shims and inspect file modes.
+//! Secret-provider resolution and keychain shim tests.
 #![cfg(unix)]
 
 // Compile the low-level module in isolation so its platform seam can be

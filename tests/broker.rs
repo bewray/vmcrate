@@ -1,4 +1,5 @@
 // Broker integration tests depend on Unix file modes and Unix socket behavior.
+//! Guest broker and bridge protocol integration tests.
 #![cfg(unix)]
 
 #[path = "../src/guest_transport.rs"]

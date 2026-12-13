@@ -1,8 +1,8 @@
 //! State files under `~/.vmcrate`:
-//!   `<name>.conf`    KEY=value
-//!   `<name>.mounts`  host<TAB>alias[<TAB>flags]  (flags: ro, force, sanitize)
-//!   `<name>.pid`     pid of the tart run process
-//!   `logs/<name>.log`  tart run output
+//!   `\<name\>.conf`    KEY=value
+//!   `\<name\>.mounts`  `host\<TAB\>alias\<TAB\>flags`  (flags: ro, force, sanitize)
+//!   `\<name\>.pid`     pid of the tart run process
+//!   `logs/\<name\>.log`  tart run output
 
 use anyhow::{Result, anyhow};
 use std::collections::BTreeMap;
@@ -12,17 +12,22 @@ use std::path::PathBuf;
 /// One mount record from the .mounts file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mount {
+    /// Guest-side path the mount is exposed at (the `.mounts` alias column).
     pub host: String,
+    /// Host-side source directory (the `.mounts` host column).
     pub alias: String,
+    /// Comma-separated mount flags: `ro`, `force`, `sanitize`.
     pub flags: String,
 }
 
 impl Mount {
+    /// Whether `flag` is among this mount's comma-separated flags.
     pub fn has_flag(&self, flag: &str) -> bool {
         self.flags.split(',').any(|f| f == flag)
     }
 }
 
+/// Parse a `.mounts` file body: one `host\<TAB\>alias\[\<TAB\>flags\]` record per non-empty line.
 pub fn parse_mounts(src: &str) -> Vec<Mount> {
     src.lines()
         .filter(|l| !l.trim().is_empty())
@@ -37,6 +42,7 @@ pub fn parse_mounts(src: &str) -> Vec<Mount> {
         .collect()
 }
 
+/// Parse a `.conf` body: `KEY=value` lines, trimmed, order-preserving.
 pub fn parse_conf(src: &str) -> BTreeMap<String, String> {
     src.lines()
         .filter_map(|l| l.split_once('='))
@@ -44,7 +50,10 @@ pub fn parse_conf(src: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// The per-VM state root: confs, markers, pid/pid-adjacent files, logs,
+/// oauth roots and operation locks all live under [`State::dir`].
 pub struct State {
+    /// The state directory every accessor joins onto (0700 on unix).
     pub dir: PathBuf,
     /// The global VM name prefix (VM_NAME_PREFIX, e.g. `sandbox-`). Empty for
     /// direct constructions and unit tests; `Ctx::from_env` wires the
@@ -54,6 +63,7 @@ pub struct State {
 }
 
 impl State {
+    /// A bare state root without the global VM name prefix.
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
@@ -97,18 +107,22 @@ impl State {
         ))
     }
 
+    /// `\<name\>.conf`: the VM's persisted settings (0600; holds the SSH password).
     pub fn conf_file(&self, name: &str) -> PathBuf {
         self.dir.join(format!("{name}.conf"))
     }
 
+    /// `\<name\>.mounts`: one `host\<TAB\>alias\[\<TAB\>flags\]` record per line.
     pub fn mounts_file(&self, name: &str) -> PathBuf {
         self.dir.join(format!("{name}.mounts"))
     }
 
+    /// `\<name\>.pid`: the detached run's host PID, written on start.
     pub fn pid_file(&self, name: &str) -> PathBuf {
         self.dir.join(format!("{name}.pid"))
     }
 
+    /// `logs/`: per-VM run logs and the audit trail.
     pub fn log_dir(&self) -> PathBuf {
         self.dir.join("logs")
     }
@@ -118,14 +132,17 @@ impl State {
         self.dir.join("locks")
     }
 
+    /// `logs/\<name\>.log`: the VM's latest detached-run log.
     pub fn log_file(&self, name: &str) -> PathBuf {
         self.log_dir().join(format!("{name}.log"))
     }
 
+    /// The sandbox SSH private key (`id_ed25519_sandbox`, 0600).
     pub fn ssh_key(&self) -> PathBuf {
         self.dir.join("id_ed25519_sandbox")
     }
 
+    /// The sandbox SSH public key matching [`State::ssh_key`].
     pub fn ssh_pub_key(&self) -> PathBuf {
         self.dir.join("id_ed25519_sandbox.pub")
     }
@@ -141,7 +158,7 @@ impl State {
         self.dir.join("sync")
     }
 
-    /// Copy of one sanitized mount: $STATE_DIR/sync/<name>/<alias>.
+    /// Copy of one sanitized mount: $STATE_DIR/sync/\<name\>/\<alias\>.
     pub fn sync_dir(&self, name: &str, alias: &str) -> PathBuf {
         self.sync_root().join(name).join(alias)
     }
@@ -156,12 +173,12 @@ impl State {
         self.dir.join("provisioned")
     }
 
-    /// One VM's provision markers: $STATE_DIR/provisioned/<name>.
+    /// One VM's provision markers: $STATE_DIR/provisioned/\<name\>.
     pub fn provisioned_dir(&self, name: &str) -> PathBuf {
         self.provisioned_root().join(name)
     }
 
-    /// The provision output log: logs/<name>.provision.log.
+    /// The provision output log: logs/\<name\>.provision.log.
     pub fn provision_log(&self, name: &str) -> PathBuf {
         self.log_dir().join(format!("{name}.provision.log"))
     }
@@ -173,12 +190,12 @@ impl State {
         self.dir.join("secrets")
     }
 
-    /// One VM's secrets: $STATE_DIR/secrets/<name>.
+    /// One VM's secrets: $STATE_DIR/secrets/\<name\>.
     pub fn secrets_dir(&self, name: &str) -> PathBuf {
         self.secrets_root().join(name)
     }
 
-    /// One secret file: $STATE_DIR/secrets/<name>/<KEY> (0o600).
+    /// One secret file: $STATE_DIR/secrets/\<name\>/\<KEY\> (0o600).
     pub fn secret_file(&self, name: &str, key: &str) -> PathBuf {
         self.secrets_dir(name).join(key)
     }
@@ -190,16 +207,18 @@ impl State {
         self.dir.join("oauth")
     }
 
-    /// One VM's OAuth authorizations: $STATE_DIR/oauth/<name>.
+    /// One VM's OAuth authorizations: $STATE_DIR/oauth/\<name\>.
     pub fn oauth_dir(&self, name: &str) -> PathBuf {
         self.oauth_root().join(name)
     }
 
-    /// One provider's token file: $STATE_DIR/oauth/<name>/<provider>.json (0600).
+    /// One provider's token file: $STATE_DIR/oauth/\<name\>/\<provider\>.json (0600).
+    /// One provider's token file: `oauth/\<name\>/\<provider\>.json` (0600).
     pub fn oauth_file(&self, name: &str, provider: &str) -> PathBuf {
         self.oauth_dir(name).join(format!("{provider}.json"))
     }
 
+    /// Read and parse `\<name\>.conf`; fails with the canonical not-found error.
     pub fn read_conf(&self, name: &str) -> Result<BTreeMap<String, String>> {
         let f = self.conf_file(name);
         if !f.is_file() {
@@ -272,6 +291,7 @@ impl State {
         Ok(value)
     }
 
+    /// Rewrite `\<name\>.conf` atomically (0600) from the given key/value map.
     pub fn write_conf(&self, name: &str, kv: &BTreeMap<String, String>) -> Result<()> {
         let mut s = String::new();
         for (k, v) in kv {
@@ -284,7 +304,7 @@ impl State {
         crate::fsx::write_atomic(&self.conf_file(name), &s, 0o600)
     }
 
-    /// Read-modify-write of a single key in `<name>.conf`.
+    /// Read-modify-write of a single key in `\<name\>.conf`.
     pub fn set_conf_key(&self, name: &str, key: &str, value: &str) -> Result<()> {
         let mut conf = self.read_conf(name)?;
         conf.insert(key.to_string(), value.to_string());
@@ -296,6 +316,7 @@ impl State {
         self.read_conf(name).map(|_| ())
     }
 
+    /// Parse `\<name\>.mounts`; a missing file yields an empty list.
     pub fn read_mounts(&self, name: &str) -> Vec<Mount> {
         fs::read_to_string(self.mounts_file(name))
             .map(|s| parse_mounts(&s))
@@ -365,10 +386,12 @@ impl State {
         Ok(true)
     }
 
+    /// Write the detached run's host PID into `\<name\>.pid` (0600).
     pub fn write_pid(&self, name: &str, pid: u32) -> Result<()> {
         crate::fsx::write_atomic(&self.pid_file(name), &format!("{pid}\n"), 0o600)
     }
 
+    /// Delete `\<name\>.pid` when it exists; a missing file is not an error.
     pub fn remove_pid(&self, name: &str) {
         let _ = fs::remove_file(self.pid_file(name));
     }

@@ -4,6 +4,7 @@ use crate::api;
 use crate::ctx::Ctx;
 use anyhow::{Result, bail};
 
+/// Download a base image into the local cache.
 pub fn run(ctx: &Ctx, image: Option<String>) -> Result<i32> {
     api::backend_host_supported_for_kind(&ctx.cfg, ctx.cfg.backend)?;
     api::require_backend(&ctx.cfg)?;

@@ -5,6 +5,7 @@ use crate::ctx::Ctx;
 use anyhow::Result;
 use std::fs;
 
+/// Print a table of VMs and their current states.
 pub fn run(ctx: &Ctx) -> Result<i32> {
     api::require_backend(&ctx.cfg)?;
     println!(

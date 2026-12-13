@@ -38,6 +38,7 @@ pub struct Peer {
 
 /// The links map: full VM name → its peers. A declared link works in both
 /// directions — each side gets the other in its hosts block.
+/// Build the bidirectional peer map for declared compose links.
 pub fn links_map(compose: &Compose, cfg: &Config, state: &State) -> BTreeMap<String, Vec<Peer>> {
     let mut map: BTreeMap<String, Vec<Peer>> = BTreeMap::new();
     let ip_of = |full: &str| state.conf_value(full, "IP", "").unwrap_or_default();
@@ -70,6 +71,7 @@ pub fn links_map(compose: &Compose, cfg: &Config, state: &State) -> BTreeMap<Str
 }
 
 /// The managed block for one guest: one line per peer, two aliases each.
+/// Render the managed hosts block for peers with known IP addresses.
 pub fn block_for(peers: &[Peer]) -> String {
     let mut s = String::from(BEGIN);
     s.push('\n');
@@ -383,6 +385,8 @@ pub fn unpair(cfg: &Config, state: &State, a: &str, b: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
+    use std::collections::BTreeMap;
 
     #[test]
     fn block_lists_only_up_peers_with_two_aliases() {
@@ -452,7 +456,7 @@ mod tests {
             &mut warnings,
         )
         .unwrap();
-        let cfg = crate::config::Config {
+        let cfg = Config {
             tart_bin: "tart".into(),
             vetu_bin: "vetu".into(),
             micro_bin: "vmicro".into(),
@@ -477,7 +481,7 @@ mod tests {
             secret_scan_depth: 4,
             ssh_config_sync: false,
             state_dir: dir.path().to_path_buf(),
-            oauth_raw: std::collections::BTreeMap::new(),
+            oauth_raw: BTreeMap::new(),
         };
         let state = State::new(dir.path());
         let map = links_map(&compose, &cfg, &state);
@@ -511,8 +515,8 @@ mod path_tests {
         );
         let state = State::new(dir.path());
         let ab = pair_key_path(&state, "sandbox-a", "sandbox-b");
-        let ba = pair_key_path(&state, "sandbox-b", "sandbox-a");
-        assert_eq!(ab, ba, "one pair — one key file");
+        let reverse_key = pair_key_path(&state, "sandbox-b", "sandbox-a");
+        assert_eq!(ab, reverse_key, "one pair — one key file");
         assert!(ab.to_string_lossy().contains("sandbox-a__sandbox-b"));
     }
 }
@@ -559,7 +563,7 @@ mod guard_tests {
             &mut warnings,
         )
         .unwrap();
-        let cfg = crate::config::Config {
+        let cfg = Config {
             tart_bin: "tart".into(),
             vetu_bin: "vetu".into(),
             micro_bin: "vmicro".into(),
@@ -584,7 +588,7 @@ mod guard_tests {
             secret_scan_depth: 4,
             ssh_config_sync: false,
             state_dir: dir.path().to_path_buf(),
-            oauth_raw: std::collections::BTreeMap::new(),
+            oauth_raw: BTreeMap::new(),
         };
         let state = State::new(dir.path());
         let map = links_map(&compose, &cfg, &state);

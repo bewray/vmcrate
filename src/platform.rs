@@ -14,8 +14,11 @@ use std::path::PathBuf;
 /// Guest operating system of a VM (stored as `OS=` in `<name>.conf`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuestOs {
+    /// Apple macOS guest.
     Macos,
+    /// Linux guest.
     Linux,
+    /// Windows guest.
     Windows,
 }
 
@@ -73,9 +76,13 @@ impl GuestOs {
 /// Host operating system vmcrate itself runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostOs {
+    /// Apple macOS host.
     Macos,
+    /// Microsoft Windows host.
     Windows,
+    /// Linux host.
     Linux,
+    /// Host operating system not otherwise classified.
     Other,
 }
 
@@ -102,12 +109,15 @@ pub fn detect_host() -> HostOs {
 /// Prefix matching is case-sensitive byte comparison. On a Windows host —
 /// where NTFS compares names case-insensitively — callers must run both sides
 /// through [`normalize_zone_path`] first; the static `C:\` defaults here are
-/// also refined per machine by [`windows_zone_prefixes_from_env`].
+/// also refined per machine by `windows_zone_prefixes_from_env`.
 pub struct SystemZones {
+    /// Exact timezone identifiers.
     pub exact: &'static [&'static str],
+    /// Timezone identifier prefixes.
     pub prefixes: &'static [&'static str],
 }
 
+/// Return timezone identifiers known for the given host OS.
 pub fn system_zones(host: HostOs) -> SystemZones {
     match host {
         HostOs::Macos => SystemZones {

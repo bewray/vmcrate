@@ -59,9 +59,10 @@ pub(crate) fn file_mode(path: &Path) -> io::Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     fn tempdir(tag: &str) -> crate::testutil::TempDir {
-        crate::testutil::TempDir::new(std::path::Path::new(&std::env::temp_dir()), tag)
+        crate::testutil::TempDir::new(Path::new(&std::env::temp_dir()), tag)
     }
 
     #[test]

@@ -4,6 +4,7 @@ use crate::ctx::Ctx;
 use crate::ui;
 use anyhow::Result;
 
+/// Refresh the sanitized mount copies for a VM.
 pub fn run(ctx: &Ctx, raw_name: &str) -> Result<i32> {
     let name = ctx.normalize_name(raw_name)?;
     ctx.state.require_vm(&name)?;

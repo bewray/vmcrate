@@ -5,6 +5,7 @@
 use crate::ctx::Ctx;
 use anyhow::Result;
 
+/// Print the recorded and live facts for one VM.
 pub fn run(ctx: &Ctx, raw_name: &str) -> Result<i32> {
     let name = ctx.normalize_name(raw_name)?;
     ctx.state.require_vm(&name)?;

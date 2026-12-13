@@ -9,22 +9,33 @@ const MAX_FILES: usize = 32;
 const MAX_FILE_BYTES: u64 = 64 * 1024;
 const MAX_TOTAL_BYTES: u64 = 256 * 1024;
 
+/// Metadata for a bundled skill directory.
 #[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct Skill {
+    /// Stable skill identifier.
     pub id: String,
+    /// Skill metadata version.
     pub version: u32,
+    /// Human-readable summary.
     pub description: String,
+    /// Directory containing the skill files.
     pub directory: PathBuf,
+    /// Hash of the skill tree contents.
     pub hash: String,
+    /// Number of files included in the tree hash.
     pub file_count: usize,
 }
 
+/// Serialized catalog view of the bundled skills.
 #[derive(Debug, Serialize)]
 pub struct SkillCatalog<'a> {
+    /// Catalog schema version.
     pub schema_version: u32,
+    /// Skills included in the catalog.
     pub skills: Vec<&'a Skill>,
 }
 
+/// Load metadata for the built-in skills.
 pub fn builtin_skills() -> Result<Vec<Skill>> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("guest/skills");
     [
@@ -64,6 +75,7 @@ fn validate_text(value: &str, label: &str) -> Result<()> {
     Ok(())
 }
 
+/// Hash the files under `root` and return the hash and file count.
 pub fn hash_tree(root: &Path) -> Result<(String, usize)> {
     let metadata = fs::symlink_metadata(root)
         .with_context(|| format!("inspect skill directory {}", root.display()))?;
@@ -127,6 +139,7 @@ fn visit(
     Ok(())
 }
 
+/// Build a versioned catalog view for the supplied skills.
 pub fn catalog_document(skills: &[Skill]) -> SkillCatalog<'_> {
     SkillCatalog {
         schema_version: 1,

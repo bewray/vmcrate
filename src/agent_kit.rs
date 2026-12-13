@@ -9,31 +9,50 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+/// A versioned agent configuration tied to a bundled guest profile.
 pub struct AgentKit {
+    /// Stable catalog identifier.
     pub id: String,
+    /// Kit schema version.
     pub version: u32,
+    /// Agent executable or integration name.
     pub agent: String,
+    /// Repository-relative path to the guest profile manifest.
     pub profile_manifest_path: String,
+    /// Fingerprint of the referenced profile.
     pub profile_fingerprint: String,
+    /// Digest-pinned guest image.
     pub image_digest: String,
+    /// Minimum virtual CPU count.
     pub vcpus: u32,
+    /// Minimum memory in MiB.
     pub memory_mib: u32,
+    /// Minimum disk size in GiB.
     pub disk_gb: u32,
+    /// Network policy required by the kit.
     pub network_policy_id: String,
+    /// Human-readable summary.
     pub description: String,
+    /// Capabilities required for admission.
     pub required_capabilities: Vec<String>,
 }
 
+/// Serialized document returned for the built-in kit catalog.
 #[derive(Debug, Serialize)]
 pub struct KitCatalogDocument<'a> {
+    /// Catalog schema version.
     pub schema_version: u32,
+    /// Kit entries and their hashes.
     pub kits: Vec<KitEntry<'a>>,
 }
 
+/// A kit and its canonical content hash.
 #[derive(Debug, Serialize)]
 pub struct KitEntry<'a> {
     #[serde(flatten)]
+    /// Referenced catalog kit.
     pub kit: &'a AgentKit,
+    /// SHA-256 hash of the canonical kit representation.
     pub hash: String,
 }
 
@@ -43,6 +62,7 @@ pub struct KitEntry<'a> {
 /// host-gated (`src/api.rs`).
 const KIT_PROFILE_PATHS: [&str; 1] = ["guest/agent-linux-arm64/profile.toml"];
 
+/// Load and validate the built-in agent kits.
 pub fn builtin_kits() -> Result<Vec<AgentKit>> {
     let path = crate::run_profile::RunProfile::default_path();
     let profile = crate::run_profile::RunProfile::load(&path)?;
@@ -88,6 +108,7 @@ pub fn builtin_kits() -> Result<Vec<AgentKit>> {
     Ok(kits)
 }
 
+/// Validate a kit against its bundled profile and return that profile.
 pub fn validate(kit: &AgentKit) -> Result<crate::run_profile::RunProfile> {
     if kit.version == 0 || !matches!(kit.agent.as_str(), "codex" | "opencode") {
         bail!("invalid kit version or agent");
@@ -123,6 +144,7 @@ fn valid_digest(value: &str) -> bool {
         .is_some_and(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+/// Compute a stable SHA-256 hash of a kit's serialized fields.
 pub fn canonical_hash(kit: &AgentKit) -> String {
     // Explicit BTreeMap gives a stable lexical key order independent of struct changes.
     let mut map = BTreeMap::<&str, serde_json::Value>::new();
@@ -134,6 +156,7 @@ pub fn canonical_hash(kit: &AgentKit) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
 }
 
+/// Build the versioned catalog document for the supplied kits.
 pub fn catalog_document(kits: &[AgentKit]) -> KitCatalogDocument<'_> {
     KitCatalogDocument {
         schema_version: 1,

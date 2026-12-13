@@ -5,6 +5,7 @@ use crate::ctx::Ctx;
 use crate::ui;
 use anyhow::{Context as _, Result, bail};
 
+/// List, add, or remove mounts for a VM.
 pub fn run(ctx: &Ctx, raw_name: &str, action: Option<MountAction>) -> Result<i32> {
     let name = ctx.normalize_name(raw_name)?;
     ctx.state.require_vm(&name)?;

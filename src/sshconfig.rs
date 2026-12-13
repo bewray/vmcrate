@@ -159,9 +159,10 @@ mod tests {
     use super::*;
     use crate::state::State;
     use std::collections::BTreeMap;
+    use std::path::Path;
 
     fn tmpdir(tag: &str) -> crate::testutil::TempDir {
-        crate::testutil::TempDir::new(std::path::Path::new(&std::env::temp_dir()), tag)
+        crate::testutil::TempDir::new(Path::new(&std::env::temp_dir()), tag)
     }
 
     fn conf_with_ip(dir: &Path, name: &str, ip: &str) {

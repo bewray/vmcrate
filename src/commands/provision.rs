@@ -4,6 +4,7 @@ use crate::ctx::Ctx;
 use crate::ui;
 use anyhow::Result;
 
+/// Run the selected idempotent bootstrap steps inside a VM.
 pub fn run(
     ctx: &Ctx,
     raw_name: &str,

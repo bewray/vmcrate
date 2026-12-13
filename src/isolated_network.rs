@@ -127,7 +127,7 @@ impl IsolatedVm {
             .spawn(move || drain_and_drop(host_fd, drain_counters))
             .context("isolated launch stage: start discard-only network drainer")?;
         // A launch can fail immediately (invalid Tart options, absent VM).
-        std::thread::sleep(Duration::from_millis(100));
+        thread::sleep(Duration::from_millis(100));
         if let Some(status) = child
             .try_wait()
             .context("isolated launch stage: inspect Tart child after spawn")?
@@ -237,6 +237,7 @@ impl Drop for IsolatedVm {
 #[allow(clippy::items_after_test_module)] // test module precedes staged helpers; moving them would churn the file
 mod tests {
     use super::{clear_cloexec, datagram_pair};
+    use std::mem::size_of;
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     use std::process::Command;
@@ -247,7 +248,7 @@ mod tests {
         let (host, peer) = datagram_pair().unwrap();
         let peer_fd = peer.as_raw_fd();
         let mut actual_type = 0;
-        let mut type_len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        let mut type_len = size_of::<libc::c_int>() as libc::socklen_t;
         assert_eq!(
             unsafe {
                 libc::getsockopt(
@@ -262,7 +263,7 @@ mod tests {
         );
         assert_eq!(actual_type, libc::SOCK_DGRAM);
         let mut peer_address: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
-        let mut peer_address_len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+        let mut peer_address_len = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
         assert_eq!(
             unsafe {
                 libc::getpeername(

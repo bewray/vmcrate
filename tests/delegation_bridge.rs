@@ -1,3 +1,4 @@
+//! Unix socket bridge tests for delegated guest streams.
 #![cfg(unix)]
 
 #[path = "../src/delegation_bridge.rs"]

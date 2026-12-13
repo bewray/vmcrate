@@ -8,6 +8,7 @@ use crate::i18n;
 use crate::ui;
 use anyhow::{Result, bail};
 
+/// Restart a VM, optionally changing its display mode.
 pub fn run(ctx: &Ctx, raw_name: &str, gui: bool, headless: bool) -> Result<i32> {
     if gui && headless {
         bail!("--gui and --headless are mutually exclusive");

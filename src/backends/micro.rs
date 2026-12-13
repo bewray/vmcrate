@@ -940,8 +940,7 @@ mod tests {
             alias: "a".into(),
             flags: "ro".into(),
         };
-        let args =
-            MicroBackend.build_run_args(true, "linux", "yes", &[m], std::path::Path::new("/sync"));
+        let args = MicroBackend.build_run_args(true, "linux", "yes", &[m], Path::new("/sync"));
         assert!(args.is_empty(), "{args:?}");
     }
 
@@ -971,7 +970,7 @@ mod tests {
             secret_scan_depth: 4,
             ssh_config_sync: false,
             state_dir: PathBuf::new(),
-            oauth_raw: std::collections::BTreeMap::new(),
+            oauth_raw: BTreeMap::new(),
         }
     }
 
@@ -1036,7 +1035,7 @@ mod shim_tests {
             secret_scan_depth: 4,
             ssh_config_sync: false,
             state_dir: dir.path().join("state"),
-            oauth_raw: std::collections::BTreeMap::new(),
+            oauth_raw: BTreeMap::new(),
         };
         cfg.micro_bin = shim_path(dir).to_string_lossy().into_owned();
         cfg

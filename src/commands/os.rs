@@ -4,6 +4,7 @@ use crate::cli::OsAction;
 use crate::ctx::Ctx;
 use anyhow::Result;
 
+/// List guest operating systems or show a VM's OS details.
 pub fn run(ctx: &Ctx, action: Option<OsAction>) -> Result<i32> {
     match action.unwrap_or(OsAction::List) {
         OsAction::List => list(ctx),

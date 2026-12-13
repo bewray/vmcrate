@@ -21,6 +21,7 @@ pub mod provision;
 pub mod ps;
 pub mod pull;
 pub mod remote;
+/// Restart a stopped or running VM.
 pub mod restart;
 pub mod run;
 pub mod runs;
@@ -139,6 +140,7 @@ fn parent_process_id() -> u32 {
     0
 }
 
+/// Dispatch a CLI command through admission, locking, and journaling.
 pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> Result<i32> {
     // The hidden worker is served by the binary before `Ctx` exists (see
     // `main::execute_command`); dispatching it here would run it after full

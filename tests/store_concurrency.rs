@@ -1,4 +1,5 @@
 // Store concurrency tests use Unix shell shims and process behavior.
+//! Concurrent secret-store access and locking integration tests.
 #![cfg(unix)]
 
 mod common;

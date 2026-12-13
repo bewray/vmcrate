@@ -8,7 +8,7 @@
 
 use crate::config::Config;
 use anyhow::{Result, bail};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
@@ -50,7 +50,7 @@ pub enum BackendKind {
 
 impl BackendKind {
     /// Parse the `BACKEND` conf value. Reserved kinds parse fine and fail
-    /// later in [`select`] — the same pattern as the reserved `windows` guest OS.
+    /// later in `select` — the same pattern as the reserved `windows` guest OS.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "tart" => Some(Self::Tart),
@@ -338,7 +338,7 @@ pub(crate) fn run_bounded_input(
     }
 }
 
-fn temp_output(kind: &str, operation: &str) -> Result<(std::path::PathBuf, std::fs::File)> {
+fn temp_output(kind: &str, operation: &str) -> Result<(PathBuf, fs::File)> {
     static TEMP_ID: AtomicU64 = AtomicU64::new(0);
     loop {
         let id = TEMP_ID.fetch_add(1, Ordering::Relaxed);
@@ -383,7 +383,7 @@ fn read_bounded_output(path: &Path, operation: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-struct TempOutput(std::path::PathBuf);
+struct TempOutput(PathBuf);
 
 impl Drop for TempOutput {
     fn drop(&mut self) {
@@ -411,7 +411,9 @@ fn terminate_group(child: &mut std::process::Child) {
 /// Display mode of a running instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunMode {
+    /// Start the VM with its graphical console attached.
     Gui,
+    /// Start the VM without opening a graphical console.
     Headless,
 }
 

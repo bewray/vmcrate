@@ -18,6 +18,7 @@ use crate::ctx::Ctx;
 use crate::operation_journal::{self, JournalObservation};
 use anyhow::Result;
 
+/// Print bounded host and VM health observations without changing state.
 pub fn run(ctx: &Ctx, raw_name: &str) -> Result<i32> {
     let name = ctx.normalize_name(raw_name)?;
     println!("vm: {name}");
@@ -60,7 +61,7 @@ pub fn run(ctx: &Ctx, raw_name: &str) -> Result<i32> {
     };
     let backend = cfg.backend.as_conf();
 
-    if crate::api::require_backend(&cfg).is_err() {
+    if api::require_backend(&cfg).is_err() {
         return Ok(report(
             metadata,
             backend,
@@ -70,7 +71,7 @@ pub fn run(ctx: &Ctx, raw_name: &str) -> Result<i32> {
         ));
     }
 
-    let timeout = match crate::api::backend_query_timeout() {
+    let timeout = match api::backend_query_timeout() {
         Ok(timeout) => timeout,
         Err(_) => {
             return Ok(report(
@@ -83,7 +84,7 @@ pub fn run(ctx: &Ctx, raw_name: &str) -> Result<i32> {
         }
     };
 
-    match crate::api::vm_state_checked_timeout(&cfg, &name, timeout) {
+    match api::vm_state_checked_timeout(&cfg, &name, timeout) {
         Ok(Some(state)) if state == "running" || state == "stopped" => {
             Ok(report(metadata, backend, &state, "healthy", &operation))
         }
@@ -328,7 +329,7 @@ mod tests {
             micro_bin: String::new(),
             hyperv_powershell: String::new(),
             hyperv_vmconnect: String::new(),
-            backend: crate::api::BackendKind::Tart,
+            backend: api::BackendKind::Tart,
             locale: crate::i18n::Locale::default(),
             vm_name_prefix: "sandbox-".into(),
             image_macos: String::new(),

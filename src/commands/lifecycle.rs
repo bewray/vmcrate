@@ -11,6 +11,7 @@ use std::io::Write;
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// Stop a VM addressed by the name supplied on the command line.
 pub fn stop(ctx: &Ctx, raw_name: &str) -> Result<i32> {
     let name = ctx.normalize_name(raw_name)?;
     // the backend gate stays first: a missing binary is the more fundamental
@@ -173,6 +174,7 @@ fn rm_timeout() -> Result<Duration> {
     }
 }
 
+/// Remove a VM and its metadata, optionally forcing removal when stopped.
 pub fn rm(ctx: &Ctx, raw_name: Option<String>, force: bool) -> Result<i32> {
     let Some(raw) = raw_name else {
         bail!("provide a VM name");

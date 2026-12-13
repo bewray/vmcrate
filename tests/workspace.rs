@@ -1,3 +1,4 @@
+//! Workspace snapshot, fingerprint, and path-safety tests.
 #[path = "../src/workspace.rs"]
 mod workspace;
 
