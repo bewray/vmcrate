@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fmt:
+    name: formatting (rustfmt)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: 1.100.1
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+
+  lint:
+    name: lint (clippy)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: 1.100.1
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --all-targets --locked -- -D warnings
+
+  test:
+    name: tests (${{ matrix.os }})
+    # macOS runs the full suite; see tests-linux below for the Linux host job.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked
+      - run: cargo test --locked --test cli
+      - run: bash -n scripts/install.sh
+
+  test-linux:
+    name: tests (ubuntu-latest host)
+    # Linux-host unit paths and the Vetu shim tests. Tart-host CLI scenarios
+    # are exercised on macOS; compile the full integration binaries here.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --lib
+      - run: cargo test --locked --test cli vetu_backend_full_lifecycle
+      - run: cargo test --locked --test cli create_backend_is_persisted_and_routes_later_commands
+      - run: cargo test --locked --test cli vetu_restart_gui_is_refused
+      - run: cargo test --locked --test cli --no-run
+      - run: cargo test --locked --test security --no-run
+      - run: bash -n scripts/install.sh
+
+  check-windows:
+    name: check (windows-latest host)
+    # windows runtime test execution hangs on GH runners (3 attempts, 40+ min in codegen/link/run); tracked in docs/plan/micro-runner-backlog.md — compile gate only
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked --all-targets
+
+  advisories:
+    name: advisories (cargo-deny)
+    # Known vulnerabilities in the dependency tree (RustSec advisory database).
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - run: cargo deny check advisories

@@ -1,0 +1,22 @@
+# OpenVMM threat model
+
+**Scope:** proposed standalone OpenVMM backend for vmcrate on macOS arm64, Linux arm64/x64, and Windows arm64/x64. This is a migration design baseline, not a claim that the backend exists. The guest, its userspace/kernel, files written by it, network peers, and any AI-controlled workload are fully hostile. Hypervisor/VMM bugs are in scope as guest-to-host escape risks. The host OS, kernel/hypervisor implementation, vmcrate control plane, and the local user account are trusted prerequisites; compromise of that account or kernel is out of scope. Multi-tenant isolation between processes of the same user is not assumed.
+
+## Assets and boundaries
+
+Protect host files and credentials, vmcrate state and other VMs, host network/services, and availability. The principal boundary is guest memory/device emulation to the OpenVMM host process. Additional boundaries are guest-visible shared files (virtiofs), network egress, VNC input/clipboard, host↔guest vsock/RPC, downloaded VMM artifacts, and lifecycle control/PID records. Every guest-controlled descriptor, packet, filesystem request, and RPC message is untrusted input.
+
+OpenHCL is a paravisor architecture and its measured product policy does not transfer to standalone OpenVMM. Azure device paths, VTLs, confidential-computing guarantees, and measured policy must not be claimed for ordinary standalone VMs. OpenVMM's own guide describes both standalone and OpenHCL modes and a narrower supported-host/backend matrix: [Introduction](https://openvmm.dev/guide/).
+
+Pipette is a Petri test agent with remote command execution, file transfer, output collection, and shutdown; it may run as Linux PID 1 or Windows LocalSystem. It is not a production management protocol and must never be enabled in untrusted production guests. A production agent, if ever needed, requires a separate protocol and explicit authorization design. [Pipette guide](https://openvmm.dev/guide/dev_guide/tests/pipette.html)
+
+## Required defaults
+
+- No guest network device by default. When enabled, explicit allow policy must be enforced at a host boundary; user-mode NAT/Consomme still permits socket-based guest traffic and is not deny-default. A Null NIC/offline mode is feasible; portable selective egress policy across all five host/architecture combinations is not established.
+- No virtiofs by default. If explicitly enabled, share only a dedicated per-VM staging directory, read-only by default, with no home, credentials, sockets, or broad workspace roots. `ro` limits writes, not disclosure or parser attack surface.
+- No VNC by default. If enabled, bind loopback only and treat local access as unauthenticated guest keyboard/display/clipboard access. OpenVMM documents RFB security type None and configurable non-loopback binding. [Graphical console](https://openvmm.dev/guide/reference/openvmm/graphical_console.html)
+- Vsock is a hostile-input channel. Do not trust guest identity from CID or connection success; authenticate and authorize each operation with a per-VM secret, replay-resistant framing, size/time limits, and no ambient host authority. Do not expose host services through a generic relay.
+- RPC/management sockets must be created in per-user mode-0700 runtime directories, with restrictive socket ACLs on Windows; verify peer credentials where supported and bind VM identity to an unguessable per-run capability. OpenVMM mesh documentation explicitly makes Unix listener security depend on directory permissions. [Mesh security](https://openvmm.dev/guide/reference/architecture/openvmm/mesh/internals.html)
+- Resolve and pin the OpenVMM executable by version and cryptographic digest from an authenticated release/source; verify signature/provenance before use, reject mutable `latest`/PATH substitution, and record resolved path/version/hash. Updates require deliberate review.
+- Supervise exact child handles/process objects, not PID files alone. Use process start identity (and executable/arguments as secondary checks), retain handles, and fail closed on mismatch; PID reuse makes PID-only stop unsafe.
+- Run with least privilege and no host secrets. OS confinement is platform-specific and not supplied merely by OpenVMM: investigate macOS sandbox profiles, Linux namespaces/seccomp/LSM, Windows restricted tokens/job objects/AppContainer. If a supported host cannot enforce the required boundary, report it as reduced isolation or block hostile-agent use; do not claim portable confinement.

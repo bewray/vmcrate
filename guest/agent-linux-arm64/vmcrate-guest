@@ -1,0 +1,49 @@
+#!/bin/sh
+# Guest delegation request helper. The current guest bundle has no request
+# control-channel endpoint; JSON is written to stdout for the runtime to carry.
+set -eu
+
+fail() {
+    echo "vmcrate-guest: $*" >&2
+    exit 2
+}
+
+[ "${1:-}" = micro ] || fail "usage: vmcrate-guest micro request --digest <sha256> --cmd <command> --cpu N --memory N --idem <key>"
+shift
+[ "${1:-}" = request ] || fail "expected 'micro request'"
+shift
+
+digest=
+command=
+cpu=
+memory=
+idem=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --digest) [ "$#" -ge 2 ] || fail "--digest requires a value"; digest=$2; shift 2 ;;
+        --cmd) [ "$#" -ge 2 ] || fail "--cmd requires a value"; command=$2; shift 2 ;;
+        --cpu) [ "$#" -ge 2 ] || fail "--cpu requires a value"; cpu=$2; shift 2 ;;
+        --memory) [ "$#" -ge 2 ] || fail "--memory requires a value"; memory=$2; shift 2 ;;
+        --idem) [ "$#" -ge 2 ] || fail "--idem requires a value"; idem=$2; shift 2 ;;
+        *) fail "unknown argument: $1" ;;
+    esac
+done
+
+case "$digest" in
+    sha256:*) hex=${digest#sha256:} ;;
+    *) fail "digest must use sha256:" ;;
+esac
+[ "${#hex}" -eq 64 ] || fail "digest must contain 64 hexadecimal characters"
+case "$hex" in *[!0123456789abcdefABCDEF]*) fail "digest must contain 64 hexadecimal characters" ;; esac
+[ -n "$idem" ] || fail "--idem is required"
+[ "${#idem}" -le 64 ] || fail "idempotency key must be at most 64 characters"
+case "$idem" in *[!A-Za-z0-9_-]*) fail "idempotency key contains invalid characters" ;; esac
+[ -n "$command" ] || fail "--cmd must be non-empty"
+case "$cpu" in ''|*[!0-9]*|0) fail "--cpu must be a positive integer" ;; esac
+case "$memory" in ''|*[!0-9]*|0) fail "--memory must be a positive integer" ;; esac
+
+# bridge.py currently carries broker frames on stdin/stdout, but exposes no
+# delegation request frame. Keep this as plain JSON stdout until that protocol
+# is defined; do not invent a network path.
+exec python3 -c 'import json,sys; print(json.dumps({"type":"micro_request","digest":sys.argv[1],"cmd":sys.argv[2],"cpu":int(sys.argv[3]),"memory_mb":int(sys.argv[4]),"idem":sys.argv[5]},separators=(",",":")))' \
+    "$digest" "$command" "$cpu" "$memory" "$idem"
