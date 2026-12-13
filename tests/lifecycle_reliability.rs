@@ -1,7 +1,6 @@
+//! Narrow lifecycle regressions against fake backend CLIs.
 // Lifecycle tests use Unix shell shims and file-mode checks.
 #![cfg(unix)]
-
-//! Narrow lifecycle regressions against fake backend CLIs.
 mod common;
 
 use common::{assert_fail, assert_success, setup};

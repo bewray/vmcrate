@@ -1,7 +1,6 @@
+//! The dedicated security regression suite — sandbox-escape attempts only.
 // Security integration tests use Unix file-mode checks and symlinks.
 #![cfg(unix)]
-
-//! The dedicated security regression suite — sandbox-escape attempts only.
 //!
 //! The main `cli` binary tests behaviour; this one attacks it. Every test
 //! here tries to get the guest (or an attacker steering the CLI) something

@@ -100,6 +100,7 @@ impl State {
     }
 
     #[cfg(not(unix))]
+    /// Windows fail-closed stub: the state root requires unix permission bits.
     pub fn ensure(&self) -> Result<()> {
         Err(anyhow!(
             "the vmcrate state directory requires Unix permission bits (0700); \

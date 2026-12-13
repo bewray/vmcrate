@@ -2029,7 +2029,7 @@ fn check_free_space(path: &Path, minimum_gib: u64) -> Result<()> {
 }
 
 #[cfg(not(unix))]
-fn check_free_space(_path: &std::path::Path, _minimum_gib: u64) -> Result<()> {
+fn check_free_space(_path: &Path, _minimum_gib: u64) -> Result<()> {
     bail!("cannot verify free space for this run profile on the current host")
 }
 

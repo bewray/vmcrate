@@ -1,9 +1,8 @@
-// SSH transport tests use Unix shell shims and file-mode checks.
-#![cfg(unix)]
-
 //! Focused tests for OpenSSH's remote-command and managed-control boundaries:
 //! the BatchMode exec contract and the password-carrying flows (native
 //! askpass carrier and the legacy expect carrier selected behind it).
+// SSH transport tests use Unix shell shims and file-mode checks.
+#![cfg(unix)]
 
 mod common;
 

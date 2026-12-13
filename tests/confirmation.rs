@@ -1,7 +1,6 @@
+//! CLI-level coverage for bounded `rm` confirmation input.
 // Confirmation integration tests use Unix shell shims and file modes.
 #![cfg(unix)]
-
-//! CLI-level coverage for bounded `rm` confirmation input.
 mod common;
 
 use common::{assert_fail, assert_success, setup};

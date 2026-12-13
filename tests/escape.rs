@@ -1,7 +1,6 @@
+//! Penetration / sandbox-escape regression suite.
 // Escape integration tests use Unix shell shims.
 #![cfg(unix)]
-
-//! Penetration / sandbox-escape regression suite.
 //!
 //! These tests attack the CLI boundary with the inputs a hostile guest or a
 //! user steering the tool could supply: traversing VM names, newline injection

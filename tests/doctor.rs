@@ -1,7 +1,6 @@
+//! Read-only single-VM doctor checks against the fake Tart executable.
 // Doctor integration tests use Unix shell shims and file-mode checks.
 #![cfg(unix)]
-
-//! Read-only single-VM doctor checks against the fake Tart executable.
 mod common;
 
 use common::setup;

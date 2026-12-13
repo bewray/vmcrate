@@ -1,12 +1,11 @@
-// CLI integration tests use Unix shell shims and file-mode assertions.
-#![cfg(unix)]
-
 //! vmcrate integration tests against a fake `tart` (a bash shim).
 //!
 //! Covers the full create → up → all → stop → rm cycle, the security
 //! policies (deny/warn/force), system zones, gui/headless switching, the disk
 //! and rosetta options, ssh-config sync and sanitized mounts. The real tart
 //! never runs — every call goes to the shim via TART_BIN.
+// CLI integration tests use Unix shell shims and file-mode assertions.
+#![cfg(unix)]
 mod common;
 
 use common::{assert_fail, assert_success, out_str, setup};

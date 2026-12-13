@@ -1,7 +1,6 @@
+//! Dispatcher-level operation journal coverage using only fake backends.
 // Journal integration tests use Unix shell shims and file modes.
 #![cfg(unix)]
-
-//! Dispatcher-level operation journal coverage using only fake backends.
 mod common;
 
 use common::{assert_fail, assert_success, setup};

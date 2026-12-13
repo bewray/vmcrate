@@ -2,9 +2,10 @@
 use crossterm::event::KeyCode;
 use crossterm::style::Color;
 use vmcrate::commands::tui::{
-    FilterAction, backdrop_fits, backdrop_offset, backdrop_visible, column_widths, filter_key,
-    pane_widths, selection_prefix, separator_width, sliding_window, state_color, state_text, theme,
-    truncate,
+    CommandInputAction, FilterAction, backdrop_fits, backdrop_offset, backdrop_visible,
+    column_widths, command_input_key, divider_visible, filter_key, output_tail, pane_widths,
+    selection_prefix, separator_width, sliding_window, state_color, state_text, theme,
+    tmux_env_present, truncate,
 };
 
 #[test]
@@ -173,4 +174,81 @@ fn green_truncation_adds_ellipsis_within_character_width() {
     assert_eq!(truncate("abcdefgh", 5), "abcd…");
     assert_eq!(truncate("абвгд", 3), "аб…");
     assert_eq!(truncate("anything", 1), "…");
+}
+
+#[test]
+fn command_input_accepts_text_backspace_and_submission() {
+    let mut input = String::new();
+    let mut index = None;
+    assert_eq!(
+        command_input_key(&mut input, &[], &mut index, KeyCode::Char('p')),
+        CommandInputAction::Changed
+    );
+    assert_eq!(
+        command_input_key(&mut input, &[], &mut index, KeyCode::Backspace),
+        CommandInputAction::Changed
+    );
+    assert_eq!(
+        command_input_key(&mut input, &[], &mut index, KeyCode::Enter),
+        CommandInputAction::Submit
+    );
+    assert_eq!(input, "");
+}
+
+#[test]
+fn command_input_escape_cancels_and_history_cycles() {
+    let history = vec!["ps".to_string(), "list".to_string()];
+    let mut input = String::new();
+    let mut index = None;
+    assert_eq!(
+        command_input_key(&mut input, &history, &mut index, KeyCode::Up),
+        CommandInputAction::Previous
+    );
+    assert_eq!(input, "list");
+    assert_eq!(
+        command_input_key(&mut input, &history, &mut index, KeyCode::Up),
+        CommandInputAction::Previous
+    );
+    assert_eq!(input, "ps");
+    assert_eq!(
+        command_input_key(&mut input, &history, &mut index, KeyCode::Down),
+        CommandInputAction::Next
+    );
+    assert_eq!(input, "list");
+    assert_eq!(
+        command_input_key(&mut input, &history, &mut index, KeyCode::Down),
+        CommandInputAction::Next
+    );
+    assert!(input.is_empty());
+    assert_eq!(
+        command_input_key(&mut input, &history, &mut index, KeyCode::Esc),
+        CommandInputAction::Cancel
+    );
+}
+
+#[test]
+fn divider_only_appears_for_log_body_rows() {
+    assert!(!divider_visible(false, 3, 24));
+    assert!(!divider_visible(true, 0, 24));
+    assert!(!divider_visible(true, 2, 24));
+    assert!(divider_visible(true, 3, 24));
+    assert!(!divider_visible(true, 23, 24));
+}
+
+#[test]
+fn tmux_detection_uses_environment_presence() {
+    assert!(tmux_env_present(Some(std::ffi::OsStr::new("session"))));
+    assert!(!tmux_env_present(None));
+}
+
+#[test]
+fn command_output_keeps_only_last_two_hundred_lines() {
+    let text = (0..250)
+        .map(|i| format!("{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let tail = output_tail(&text);
+    assert_eq!(tail.len(), 200);
+    assert_eq!(tail.first().unwrap(), "50");
+    assert_eq!(tail.last().unwrap(), "249");
 }

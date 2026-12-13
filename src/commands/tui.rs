@@ -15,7 +15,12 @@ use crossterm::style::{Attribute, ResetColor, SetAttribute, SetForegroundColor};
 use crossterm::terminal::{
     Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
+#[cfg(not(unix))]
+use std::io::{self as io};
 use std::io::{Write, stdout};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 /// Default refresh cadence; `--refresh` overrides it within 1-60 seconds.
@@ -197,6 +202,93 @@ pub fn backdrop_visible(has_log: bool, filter: &str) -> bool {
     !has_log && filter.is_empty()
 }
 
+/// Whether the divider is visible at a terminal row.
+pub fn divider_visible(log_open: bool, y: usize, height: usize) -> bool {
+    log_open && y >= 3 && y < height.saturating_sub(1)
+}
+
+/// Whether the TUI was started inside tmux.
+pub fn inside_tmux() -> bool {
+    tmux_env_present(std::env::var_os("TMUX").as_deref())
+}
+/// Test the environment value used to detect tmux.
+pub fn tmux_env_present(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some()
+}
+
+/// Keep only the most recent command output lines.
+pub fn output_tail(output: &str) -> Vec<String> {
+    let lines: Vec<_> = output.lines().map(str::to_owned).collect();
+    let start = lines.len().saturating_sub(200);
+    lines.into_iter().skip(start).collect()
+}
+
+/// Result of handling a key in the command prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandInputAction {
+    /// Input text changed.
+    Changed,
+    /// Prompt was cancelled.
+    Cancel,
+    /// Command was submitted.
+    Submit,
+    /// Previous history entry selected.
+    Previous,
+    /// Next history entry selected.
+    Next,
+    /// Key had no effect.
+    Ignored,
+}
+
+/// Apply a key to command input. History navigation updates the input in place.
+pub fn command_input_key(
+    input: &mut String,
+    history: &[String],
+    history_index: &mut Option<usize>,
+    key: KeyCode,
+) -> CommandInputAction {
+    match key {
+        KeyCode::Esc => CommandInputAction::Cancel,
+        KeyCode::Enter => CommandInputAction::Submit,
+        KeyCode::Backspace => {
+            input.pop();
+            *history_index = None;
+            CommandInputAction::Changed
+        }
+        KeyCode::Up => {
+            if history.is_empty() {
+                return CommandInputAction::Ignored;
+            }
+            let i = history_index.map_or(history.len() - 1, |i| i.saturating_sub(1));
+            *history_index = Some(i);
+            *input = history[i].clone();
+            CommandInputAction::Previous
+        }
+        KeyCode::Down => {
+            if history.is_empty() {
+                return CommandInputAction::Ignored;
+            }
+            match *history_index {
+                Some(i) if i + 1 < history.len() => {
+                    *history_index = Some(i + 1);
+                    *input = history[i + 1].clone();
+                }
+                _ => {
+                    *history_index = None;
+                    input.clear();
+                }
+            }
+            CommandInputAction::Next
+        }
+        KeyCode::Char(c) if !c.is_control() => {
+            input.push(c);
+            *history_index = None;
+            CommandInputAction::Changed
+        }
+        _ => CommandInputAction::Ignored,
+    }
+}
+
 /// Apply a key to the active filter and return the resulting action.
 pub fn filter_key(filter: &mut String, key: KeyCode) -> FilterAction {
     match key {
@@ -234,12 +326,60 @@ fn refresh_interval(requested: Option<u64>) -> Duration {
     Duration::from_secs(requested.unwrap_or(DEFAULT_REFRESH_SECS).clamp(1, 60))
 }
 
+fn parse_command_words(raw: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    let mut escaped = false;
+    for c in raw.chars() {
+        if escaped {
+            word.push(c);
+            escaped = false;
+            continue;
+        }
+        if c == '\\' && quote != Some('\'') {
+            escaped = true;
+            continue;
+        }
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            } else {
+                word.push(c);
+            }
+        } else if c == '\'' || c == '"' {
+            quote = Some(c);
+        } else if c.is_whitespace() {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+        } else {
+            word.push(c);
+        }
+    }
+    if escaped {
+        word.push('\\');
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
 /// Restores the terminal even when the loop exits early or panics.
 struct TerminalGuard;
 
 impl TerminalGuard {
     fn enter() -> Result<Self> {
         enable_raw_mode().context("cannot switch the terminal to raw mode")?;
+        if inside_tmux() {
+            let _ = Command::new("tmux")
+                .args(["set", "-p", "allow-passthrough", "on"])
+                .status();
+            let _ = Command::new("tmux")
+                .args(["set", "-sg", "escape-time", "10"])
+                .status();
+        }
         execute!(stdout(), EnterAlternateScreen, Hide)
             .context("cannot enter the alternate screen")?;
         Ok(Self)
@@ -248,8 +388,9 @@ impl TerminalGuard {
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        let _ = execute!(stdout(), Show, LeaveAlternateScreen);
+        let _ = execute!(stdout(), LeaveAlternateScreen);
         let _ = disable_raw_mode();
+        let _ = execute!(stdout(), Show);
     }
 }
 
@@ -273,7 +414,15 @@ struct App {
     no_color: bool,
     filter: Option<String>,
     marquee: usize,
+    command_input: Option<String>,
+    command_history: Vec<String>,
+    command_history_index: Option<usize>,
+    command_output: Option<CommandResultChannel>,
+    command_view: bool,
+    command_result: Option<(String, Vec<String>)>,
 }
+
+type CommandResultChannel = Arc<Mutex<Option<(String, Vec<String>)>>>;
 
 /// Run the interactive VM dashboard until the user quits.
 /// Run the interactive terminal dashboard.
@@ -284,8 +433,8 @@ pub fn run(ctx: &Ctx, refresh: Option<u64>, vm: Option<String>, no_color: bool) 
     let interactive = unsafe { libc::isatty(libc::STDIN_FILENO) } == 1
         && unsafe { libc::isatty(libc::STDOUT_FILENO) } == 1;
     #[cfg(not(unix))]
-    let interactive = std::io::IsTerminal::is_terminal(&std::io::stdin())
-        && std::io::IsTerminal::is_terminal(&std::io::stdout());
+    let interactive =
+        io::IsTerminal::is_terminal(&io::stdin()) && io::IsTerminal::is_terminal(&stdout());
     if !interactive {
         bail!("the interactive dashboard requires a terminal on stdin and stdout");
     }
@@ -305,6 +454,12 @@ pub fn run(ctx: &Ctx, refresh: Option<u64>, vm: Option<String>, no_color: bool) 
         no_color,
         filter: None,
         marquee: 0,
+        command_input: None,
+        command_history: Vec::new(),
+        command_history_index: None,
+        command_output: None,
+        command_view: false,
+        command_result: None,
     };
     app.refresh(ctx);
     let mut needs_draw = true;
@@ -313,6 +468,26 @@ pub fn run(ctx: &Ctx, refresh: Option<u64>, vm: Option<String>, no_color: bool) 
         if event::poll(Duration::from_millis(250))? {
             activity = true;
             match event::read()? {
+                Event::Key(key) if app.command_input.is_some() => {
+                    let mut value = app.command_input.take().unwrap_or_default();
+                    match command_input_key(
+                        &mut value,
+                        &app.command_history,
+                        &mut app.command_history_index,
+                        key.code,
+                    ) {
+                        CommandInputAction::Cancel => {
+                            app.command_history_index = None;
+                        }
+                        CommandInputAction::Submit => {
+                            app.command_history_index = None;
+                            if !value.trim().is_empty() {
+                                app.start_command(value);
+                            }
+                        }
+                        _ => app.command_input = Some(value),
+                    }
+                }
                 Event::Key(key) if app.filter.is_some() => {
                     let mut value = app.filter.take().unwrap_or_default();
                     match filter_key(&mut value, key.code) {
@@ -327,19 +502,27 @@ pub fn run(ctx: &Ctx, refresh: Option<u64>, vm: Option<String>, no_color: bool) 
                     KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
                     KeyCode::Char('r') => app.refresh(ctx),
                     KeyCode::Char('/') => app.filter = Some(String::new()),
+                    KeyCode::Char(':') => {
+                        app.command_input = Some(String::new());
+                        app.command_history_index = None;
+                    }
                     KeyCode::Char('j') | KeyCode::Down => {
+                        app.command_view = false;
                         if !app.rows.is_empty() {
                             app.selected = (app.selected + 1).min(app.rows.len() - 1);
                         }
                     }
                     KeyCode::Char('k') | KeyCode::Up => {
+                        app.command_view = false;
                         app.selected = app.selected.saturating_sub(1);
                     }
                     KeyCode::Enter => {
+                        app.command_view = false;
                         app.log_vm = app.rows.get(app.selected).map(|row| row.name.clone());
                         app.refresh(ctx);
                     }
                     KeyCode::Char('a') => {
+                        app.command_view = false;
                         app.log_vm = None;
                         app.refresh(ctx);
                     }
@@ -348,6 +531,14 @@ pub fn run(ctx: &Ctx, refresh: Option<u64>, vm: Option<String>, no_color: bool) 
                 Event::Resize(_, _) => {}
                 _ => {}
             }
+        }
+        if let Some(shared) = &app.command_output
+            && let Ok(mut guard) = shared.lock()
+            && let Some(result) = guard.take()
+        {
+            app.command_view = true;
+            app.command_result = Some(result);
+            activity = true;
         }
         if app.refreshed.elapsed() >= app.refresh {
             app.refresh(ctx);
@@ -365,6 +556,41 @@ pub fn run(ctx: &Ctx, refresh: Option<u64>, vm: Option<String>, no_color: bool) 
 }
 
 impl App {
+    fn start_command(&mut self, raw: String) {
+        self.filter = None;
+        self.command_history.push(raw.clone());
+        let args = parse_command_words(&raw);
+        if args.is_empty() {
+            return;
+        }
+        let title = format!(
+            "OUT vmcrate {}",
+            args.iter().take(3).cloned().collect::<Vec<_>>().join(" ")
+        );
+        let shared = Arc::new(Mutex::new(None));
+        self.command_output = Some(shared.clone());
+        self.command_result = Some((format!("running: vmcrate {}", args.join(" ")), Vec::new()));
+        self.command_view = true;
+        thread::spawn(move || {
+            let result = Command::new(std::env::current_exe().unwrap_or_else(|_| "vmcrate".into()))
+                .args(&args)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output();
+            let (label, lines) = match result {
+                Ok(output) => {
+                    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+                    text.push_str(&String::from_utf8_lossy(&output.stderr));
+                    (title, output_tail(&text))
+                }
+                Err(error) => (title, vec![format!("failed to run command: {error}")]),
+            };
+            if let Ok(mut guard) = shared.lock() {
+                *guard = Some((label, lines));
+            }
+        });
+    }
+
     fn refresh(&mut self, ctx: &Ctx) {
         self.marquee = self.marquee.wrapping_add(1);
         self.rows = collect_rows(ctx);
@@ -418,22 +644,34 @@ impl App {
             SetForegroundColor(theme::MUTED)
         )?;
         write!(out, " {} — ", env!("CARGO_PKG_VERSION"))?;
-        for (key, label) in [
+        let hints = [
             ("q", " quit · "),
             ("r", " refresh · "),
             ("j/k", " move · "),
             ("Enter", " logs · "),
             ("a", " events · "),
             ("/", " filter"),
-        ] {
-            execute!(out, SetForegroundColor(theme::ACCENT))?;
-            write!(out, "{key}")?;
-            execute!(out, SetForegroundColor(theme::MUTED))?;
-            write!(out, "{label}")?;
-        }
-        let right_title = match &self.log_vm {
-            Some(vm) => format!("LOGS {vm}"),
-            None => "EVENTS".to_string(),
+        ]
+        .into_iter()
+        .map(|(key, label)| format!("{key}{label}"))
+        .collect::<String>();
+        execute!(out, SetForegroundColor(theme::MUTED))?;
+        let prefix_width = 9 + 3 + env!("CARGO_PKG_VERSION").chars().count();
+        write!(
+            out,
+            "{}",
+            truncate(&hints, width.saturating_sub(prefix_width))
+        )?;
+        let right_title = if self.command_view {
+            self.command_result
+                .as_ref()
+                .map(|(title, _)| title.clone())
+                .unwrap_or_else(|| "running command".to_string())
+        } else {
+            match &self.log_vm {
+                Some(vm) => format!("LOGS {vm}"),
+                None => "EVENTS".to_string(),
+            }
         };
         execute!(out, MoveTo(0, 1), Clear(ClearType::CurrentLine))?;
         execute!(out, SetForegroundColor(theme::ACCENT))?;
@@ -455,12 +693,6 @@ impl App {
         execute!(out, MoveTo(0, 2), Clear(ClearType::CurrentLine))?;
         execute!(out, SetForegroundColor(theme::MUTED))?;
         write!(out, "{}", "─".repeat(separator_width(width)))?;
-        if split {
-            for y in 0..height.saturating_sub(1) {
-                execute!(out, MoveTo(left_width as u16, y as u16))?;
-                write!(out, "│")?;
-            }
-        }
         execute!(out, ResetColor)?;
 
         let body = height.saturating_sub(4);
@@ -490,6 +722,15 @@ impl App {
                     .and_then(|i| self.events.get(i))
                     .cloned()
                     .unwrap_or_default()
+            };
+            let right = if self.command_view {
+                self.command_result
+                    .as_ref()
+                    .and_then(|(_, lines)| lines.get(index))
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                right
             };
             let selected = row.is_some() && row_index == Some(self.selected);
             let has_content = row.is_some() || !right.is_empty();
@@ -538,7 +779,7 @@ impl App {
                         iw = cols.ip,
                         mw2 = cols.mounts
                     )?;
-                    if split {
+                    if divider_visible(self.log_vm.is_some(), index + 3, height) {
                         execute!(out, MoveTo(left_width as u16, (index + 3) as u16))?;
                         write!(out, "│")?;
                     }
@@ -582,6 +823,10 @@ impl App {
             } else {
                 write!(out, "\r\n")?;
             }
+            if divider_visible(self.log_vm.is_some(), index + 3, height) {
+                execute!(out, MoveTo(left_width as u16, (index + 3) as u16))?;
+                write!(out, "│")?;
+            }
         }
 
         let view = self
@@ -597,12 +842,40 @@ impl App {
         if !self.no_color {
             execute!(out, SetForegroundColor(theme::MUTED))?;
         }
-        write!(out, "view: {view} · {} VM(s) · refreshed ", self.rows.len())?;
+        if self.command_view {
+            if let Some((title, _)) = &self.command_result {
+                write!(out, "{title}")?;
+            }
+        } else {
+            write!(out, "view: {view} · {} VM(s) · refreshed ", self.rows.len())?;
+        }
         if !self.no_color {
             execute!(out, SetForegroundColor(theme::TEXT))?;
         }
         write!(out, "{}", jiff::Zoned::now().strftime("%H:%M:%S"))?;
-        if let Some(filter) = &self.filter {
+        if let Some(command) = &self.command_input {
+            execute!(
+                out,
+                MoveTo(0, height.saturating_sub(1) as u16),
+                Clear(ClearType::CurrentLine)
+            )?;
+            if !self.no_color {
+                execute!(out, SetForegroundColor(theme::ACCENT))?;
+            }
+            write!(out, ":")?;
+            if !self.no_color {
+                execute!(out, SetForegroundColor(theme::TEXT))?;
+            }
+            write!(out, " {command}_")?;
+            execute!(
+                out,
+                MoveTo(
+                    (2 + command.chars().count()) as u16,
+                    height.saturating_sub(1) as u16
+                ),
+                Show
+            )?;
+        } else if let Some(filter) = &self.filter {
             execute!(
                 out,
                 MoveTo(0, height.saturating_sub(1) as u16),

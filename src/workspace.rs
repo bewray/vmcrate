@@ -7,6 +7,7 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use std::ffi::CString;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
