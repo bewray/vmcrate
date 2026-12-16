@@ -1,0 +1,6 @@
+# Bundled run profile fingerprints and local asset pins use raw bytes.
+/guest/agent-linux-arm64/profile.toml text eol=lf
+/guest/agent-linux-arm64/bootstrap.sh text eol=lf
+/guest/agent-linux-arm64/ready-probe.sh text eol=lf
+/guest/agent-linux-arm64/trusted-bake.sh text eol=lf
+/guest/agent-linux-arm64/install-private-docker.sh text eol=lf
