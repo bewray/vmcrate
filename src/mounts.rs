@@ -26,7 +26,7 @@ pub fn parse_mount_specs(specs: &[String]) -> Result<Vec<MountSpec>> {
         if spec.is_empty() {
             continue;
         }
-        let mut parts: Vec<&str> = spec.split(':').collect();
+        let mut parts = split_mount_spec(spec);
         let mut flag_tokens: Vec<&str> = Vec::new();
         while matches!(
             parts.last(),
@@ -52,6 +52,24 @@ pub fn parse_mount_specs(specs: &[String]) -> Result<Vec<MountSpec>> {
         });
     }
     Ok(out)
+}
+
+// Only a Windows drive-absolute prefix reserves a colon. Every later colon
+// still starts a suffix; alternate data streams are not part of the host path.
+fn split_mount_spec(spec: &str) -> Vec<&str> {
+    #[cfg(windows)]
+    if matches!(
+        spec.as_bytes(),
+        [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic()
+    ) {
+        return match spec[2..].split_once(':') {
+            Some((host_tail, suffix)) => std::iter::once(&spec[..2 + host_tail.len()])
+                .chain(suffix.split(':'))
+                .collect(),
+            None => vec![spec],
+        };
+    }
+    spec.split(':').collect()
 }
 
 /// Two specs of one call must not share an alias: tart attaches shared folders
@@ -160,6 +178,59 @@ mod tests {
         // the trailing-token rule stays strict for anything else
         assert!(parse_mount_specs(&[format!("{}:a:rw", p("d"))]).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn drive_absolute_mounts_keep_host_and_suffix() {
+        let temp = crate::testutil::TempDir::new(&std::env::temp_dir(), "vmcrate drive mount");
+        let host = temp.path().to_str().expect("test temp path must be UTF-8");
+        let backslash = host.replace('/', "\\");
+        let slash = host.replace('\\', "/");
+        for path in [&backslash, &slash] {
+            assert!(Path::new(path).is_absolute(), "test temp path: {path}");
+            let mut plain = parse_mount_specs(&[path.to_string()]).unwrap();
+            let plain = plain.pop().unwrap();
+            assert_eq!(plain.host, *path);
+            assert!(plain.alias.is_empty());
+            assert!(plain.flags.is_empty());
+
+            let mut named = parse_mount_specs(&[format!("{path}:work:ro:force:sanitize")]).unwrap();
+            let named = named.pop().unwrap();
+            assert_eq!(named.host, *path);
+            assert_eq!(named.alias, "work");
+            assert_eq!(named.flags, "ro,force,sanitize");
+        }
+
+        let file = temp.join("not a directory.txt");
+        std::fs::write(&file, b"ordinary fixture").unwrap();
+        for invalid in [temp.join("missing"), file] {
+            let path = invalid.to_str().unwrap();
+            let error = parse_mount_specs(&[format!("{path}:work:ro")])
+                .err()
+                .expect("missing or non-directory host must be refused");
+            assert!(error.to_string().contains("not a directory"), "{error}");
+        }
+        assert!(parse_mount_specs(&[format!("{host}:work:extra:ro")]).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_initial_ascii_drive_absolute_colon_is_protected() {
+        assert_eq!(
+            split_mount_spec(r"z:\work:alias:ro"),
+            [r"z:\work", "alias", "ro"]
+        );
+        assert_eq!(split_mount_spec("C:/work:alias"), ["C:/work", "alias"]);
+        for spec in [r"C:relative", r"\\?\C:\work", r"\\.\C:\work", "é:/work"] {
+            assert_eq!(split_mount_spec(spec), spec.split(':').collect::<Vec<_>>());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_mount_split_does_not_reserve_a_drive_colon() {
+        assert_eq!(split_mount_spec("C:/work:alias"), ["C", "/work", "alias"]);
     }
 
     #[test]
