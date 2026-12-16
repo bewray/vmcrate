@@ -10,7 +10,7 @@ use super::{
 };
 use std::ffi::{OsStr, c_void};
 use std::fs::File;
-use std::io;
+use std::io::{self, Read, Write};
 use std::mem::offset_of;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -36,8 +36,8 @@ use windows_sys::Win32::Security::{
     TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL, SYNCHRONIZE,
+    CreateDirectoryW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
@@ -217,14 +217,18 @@ enum SnapshotError {
 }
 
 fn private_snapshot(dir: &HeldDirectory, user: &ProcessUser) -> Result<(), SnapshotError> {
+    private_file_snapshot(&dir.handle, user)
+}
+
+fn private_file_snapshot(file: &File, user: &ProcessUser) -> Result<(), SnapshotError> {
     let mut descriptor = null_mut();
     let mut owner = null_mut();
     let mut acl = null_mut();
-    // SAFETY: same open directory handle used to obtain FILE_ID_INFO; all
+    // SAFETY: this live object handle is also used to obtain FILE_ID_INFO; all
     // requested output pointers are writable. Owner/DACL are descriptor slices.
     if unsafe {
         GetSecurityInfo(
-            dir.handle.as_raw_handle(),
+            file.as_raw_handle(),
             SE_FILE_OBJECT,
             OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
             &mut owner,
@@ -414,14 +418,24 @@ fn private_empty_state_root_proves_process_owner_and_exact_protected_dacl()
     Ok(())
 }
 
-/// A separately opened and inspected parent that this test created. A native
-/// success here is not a capability to adopt or write to an existing app root.
+/// A separately opened and inspected test parent: either one the probe
+/// created or the independently owner-verified CI RUNNER_TEMP anchor. This
+/// is not authority to adopt or write to an existing app root.
 struct HeldPrivateFixtureParent(HeldDirectory);
 
 fn create_one_private_leaf(
     parent: &HeldPrivateFixtureParent,
     user: &ProcessUser,
     name: &OsStr,
+) -> io::Result<HeldDirectory> {
+    create_private_directory(parent, user, name, FILE_READ_ATTRIBUTES | READ_CONTROL)
+}
+
+fn create_private_directory(
+    parent: &HeldPrivateFixtureParent,
+    user: &ProcessUser,
+    name: &OsStr,
+    access: u32,
 ) -> io::Result<HeldDirectory> {
     let mut wide = single_component(name)?;
     let size = (wide.len() * size_of::<u16>()) as u16;
@@ -448,7 +462,7 @@ fn create_one_private_leaf(
     let status = unsafe {
         NtCreateFile(
             &mut raw,
-            FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
+            access | SYNCHRONIZE,
             &attributes,
             &mut info,
             null(),
@@ -543,5 +557,270 @@ fn native_private_leaf_is_created_atomically_below_held_parent_without_replaceme
         "original fixture leaf identity changed after attempted exclusive create"
     );
     assert_eq!(private_snapshot(&owned.directory, &user), Ok(()));
+    Ok(())
+}
+
+// Read-only same-handle owner proof. Do not require a private DACL on the
+// CI-supplied parent: the test creates its own child with a protected DACL.
+fn confirm_fixture_anchor_owner(anchor: &HeldDirectory, user: &ProcessUser) -> io::Result<()> {
+    let mut descriptor = null_mut();
+    let mut owner = null_mut();
+    // SAFETY: the anchor owns the live handle, and outputs are writable.
+    let status = unsafe {
+        GetSecurityInfo(
+            anchor.handle.as_raw_handle(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    if status != 0 || descriptor.is_null() {
+        return Err(io::Error::other("RUNNER_TEMP owner unavailable"));
+    }
+    let _allocation = LocalAllocation(descriptor);
+    // SAFETY: GetSecurityInfo returned this live descriptor.
+    let bytes = unsafe {
+        if IsValidSecurityDescriptor(descriptor) == 0 {
+            return Err(io::Error::other("RUNNER_TEMP descriptor invalid"));
+        }
+        GetSecurityDescriptorLength(descriptor) as usize
+    };
+    if !(size_of::<SECURITY_DESCRIPTOR_RELATIVE>()..=4096).contains(&bytes)
+        || sid_width(descriptor, bytes, owner).is_none()
+    {
+        return Err(io::Error::other("RUNNER_TEMP SID unverified"));
+    }
+    // SAFETY: both SIDs are bounded and owned by live allocations.
+    if unsafe { EqualSid(owner, user.sid) } == 0 {
+        return Err(io::Error::other("RUNNER_TEMP is not owned by this user"));
+    }
+    Ok(())
+}
+
+// Diagnostic fixture only: fixed relative leaf names, no production path,
+// retries, enumeration or cleanup. The CI runner owns artifact reclamation.
+#[test]
+fn native_private_state_replace_reports_visibility_not_crash_durability() -> io::Result<()> {
+    use std::ffi::c_void;
+    use windows_sys::Wdk::Storage::FileSystem::{FILE_NON_DIRECTORY_FILE, FILE_OPEN};
+    use windows_sys::Win32::Foundation::{HANDLE, RtlNtStatusToDosError};
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_ADD_SUBDIRECTORY, FILE_GENERIC_READ, FILE_ID_INFO, FILE_RENAME_INFO,
+        FILE_TRAVERSE, FileIdInfo, FileRenameInfo, GetFileInformationByHandleEx,
+        SetFileInformationByHandle,
+    };
+    use windows_sys::Win32::System::WindowsProgramming::FILE_OPENED;
+
+    let (anchor_path, anchor) = runner_temp_anchor()?;
+    let volume = fixed_volume_guid(&anchor)?;
+    let user = process_user()?;
+    let anchor_write = open_checked_directory_with_access(
+        &anchor_path,
+        false,
+        FILE_READ_ATTRIBUTES | FILE_ADD_SUBDIRECTORY | FILE_TRAVERSE | READ_CONTROL,
+    )?;
+    if anchor_write.identity != anchor.identity
+        || anchor_write.identity.file_id == [0; 16]
+        || fixed_volume_guid(&anchor_write)? != volume
+    {
+        return Err(io::Error::other("RUNNER_TEMP identity unverified"));
+    }
+    confirm_fixture_anchor_owner(&anchor_write, &user)?;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_nanos();
+    let fixture_name = format!("vmcrate-state-replace-{}-{nonce}", std::process::id());
+    let parent = create_private_directory(
+        &HeldPrivateFixtureParent(anchor_write),
+        &user,
+        OsStr::new(&fixture_name),
+        FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | FILE_TRAVERSE | READ_CONTROL,
+    )?;
+    assert_eq!(fixed_volume_guid(&parent)?, volume);
+    assert_ne!(parent.identity.file_id, [0; 16]);
+    assert_ne!(parent.identity, anchor.identity);
+    assert_eq!(private_snapshot(&parent, &user), Ok(()));
+    // Acknowledgement of a preflight flush is not evidence of crash recovery.
+    parent.handle.sync_all().inspect_err(|_| {
+        println!("VMCRATE_PRIVATE_STATE_REPLACE directory_flush_preflight=failed power_loss=unproven production=disabled");
+    })?;
+
+    let open = |name: &str, create: bool| -> io::Result<File> {
+        let owner_descriptor = create
+            .then(|| fixture_descriptor(&user, false))
+            .transpose()?;
+        let mut wide = single_component(OsStr::new(name))?;
+        let bytes = (wide.len() * size_of::<u16>()) as u16;
+        let name = UNICODE_STRING {
+            Length: bytes,
+            MaximumLength: bytes,
+            Buffer: wide.as_mut_ptr(),
+        };
+        let attributes = OBJECT_ATTRIBUTES {
+            Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+            RootDirectory: parent.handle.as_raw_handle(),
+            ObjectName: &name,
+            Attributes: OBJ_DONT_REPARSE,
+            SecurityDescriptor: owner_descriptor
+                .as_ref()
+                .map_or(null(), |item| item.0.cast()),
+            SecurityQualityOfService: null(),
+        };
+        let (access, disposition, expected) = if create {
+            (
+                FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE,
+                FILE_CREATE,
+                FILE_CREATED,
+            )
+        } else {
+            (FILE_GENERIC_READ, FILE_OPEN, FILE_OPENED)
+        };
+        let mut handle = null_mut();
+        let mut receipt = IO_STATUS_BLOCK::default();
+        // SAFETY: this ordinary parent, counted name, optional explicit
+        // descriptor and writable outputs live across the synchronous call.
+        let status = unsafe {
+            NtCreateFile(
+                &mut handle,
+                access | READ_CONTROL | SYNCHRONIZE,
+                &attributes,
+                &mut receipt,
+                null(),
+                FILE_ATTRIBUTE_NORMAL,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                disposition,
+                FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+                null(),
+                0,
+            )
+        };
+        if status < 0 {
+            // SAFETY: value-only NTSTATUS conversion.
+            return Err(io::Error::from_raw_os_error(unsafe {
+                RtlNtStatusToDosError(status) as i32
+            }));
+        }
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::other("fixture file has no handle"));
+        }
+        // SAFETY: the native call transferred this live handle.
+        let file = unsafe { File::from_raw_handle(handle) };
+        if status != STATUS_SUCCESS || receipt.Information != expected as usize {
+            return Err(io::Error::other("fixture file disposition unverified"));
+        }
+        use std::os::windows::fs::MetadataExt as _;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        };
+        if file.metadata()?.file_attributes()
+            & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
+            != 0
+        {
+            return Err(io::Error::other("fixture file is not ordinary"));
+        }
+        assert_eq!(private_file_snapshot(&file, &user), Ok(()));
+        Ok(file)
+    };
+    let create = |name: &str, payload: &[u8]| -> io::Result<File> {
+        let mut file = open(name, true)?;
+        file.write_all(payload)?;
+        file.sync_all()?;
+        Ok(file)
+    };
+    let identity = |file: &File| -> io::Result<[u8; 16]> {
+        let mut info = FILE_ID_INFO::default();
+        // SAFETY: live handle and correctly aligned, sized output.
+        if unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileIdInfo,
+                (&mut info as *mut FILE_ID_INFO).cast(),
+                size_of::<FILE_ID_INFO>() as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        assert_eq!(info.VolumeSerialNumber, parent.identity.volume_serial);
+        assert_ne!(info.FileId.Identifier, [0; 16]);
+        Ok(info.FileId.Identifier)
+    };
+
+    let old_file = create("published-state", b"old")?;
+    let old_id = identity(&old_file)?;
+    drop(old_file);
+    let staged = create("staged-state", b"new")?;
+    let staged_id = identity(&staged)?;
+    assert_ne!(staged_id, old_id);
+
+    #[repr(C)]
+    struct FixtureRename {
+        replace: u32,
+        parent: HANDLE,
+        name_bytes: u32,
+        name: [u16; 32],
+    }
+    const {
+        assert!(offset_of!(FixtureRename, name) == offset_of!(FILE_RENAME_INFO, FileName));
+    }
+    const {
+        assert!(offset_of!(FixtureRename, parent) == offset_of!(FILE_RENAME_INFO, RootDirectory));
+    }
+    const {
+        assert!(
+            offset_of!(FixtureRename, name_bytes) == offset_of!(FILE_RENAME_INFO, FileNameLength)
+        );
+    }
+    let rename = |replace: bool| -> io::Result<()> {
+        let mut info = FixtureRename {
+            replace: u32::from(replace),
+            parent: parent.handle.as_raw_handle(),
+            name_bytes: 0,
+            name: [0; 32],
+        };
+        let name = single_component(OsStr::new("published-state"))?;
+        info.name[..name.len()].copy_from_slice(&name);
+        info.name_bytes = (name.len() * size_of::<u16>()) as u32;
+        // SAFETY: aligned Windows FILE_RENAME_INFO-compatible buffer and
+        // both live handles remain allocated throughout the call.
+        if unsafe {
+            SetFileInformationByHandle(
+                staged.as_raw_handle(),
+                FileRenameInfo,
+                (&info as *const FixtureRename).cast::<c_void>(),
+                size_of::<FixtureRename>() as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    let read_published = || -> io::Result<([u8; 16], [u8; 3])> {
+        let mut file = open("published-state", false)?;
+        let mut data = [0; 3];
+        file.read_exact(&mut data)?;
+        assert_eq!(file.read(&mut [0])?, 0);
+        Ok((identity(&file)?, data))
+    };
+    let collision = rename(false).expect_err("unapproved replacement");
+    assert_eq!(collision.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(read_published()?, (old_id, *b"old"));
+    rename(true)?;
+    staged.sync_all()?;
+    parent.handle.sync_all()?;
+    drop(staged);
+    assert_eq!(read_published()?, (staged_id, *b"new"));
+    assert!(matches!(open("staged-state", false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound));
+
+    println!(
+        "VMCRATE_PRIVATE_STATE_REPLACE owner_dacl=ok file_sync=ok replacement_visibility=ok directory_flush=acknowledged power_loss=unproven production=disabled"
+    );
     Ok(())
 }
