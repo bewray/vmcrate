@@ -761,8 +761,14 @@ mod tests {
 
     #[test]
     fn abs_path_keeps_absolute_and_joins_relative() {
-        assert_eq!(abs_path(Path::new("/base"), "/etc/x"), "/etc/x");
-        assert_eq!(abs_path(Path::new("/base"), "rel"), "/base/rel");
+        #[cfg(windows)]
+        let (base, absolute, joined) = (r"C:\base", r"D:\etc\x", r"C:\base\rel");
+        #[cfg(not(windows))]
+        let (base, absolute, joined) = ("/base", "/etc/x", "/base/rel");
+
+        assert!(Path::new(absolute).is_absolute());
+        assert_eq!(abs_path(Path::new(base), absolute), absolute);
+        assert_eq!(abs_path(Path::new(base), "rel"), joined);
     }
 
     #[test]

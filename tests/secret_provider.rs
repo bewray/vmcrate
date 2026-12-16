@@ -6,28 +6,41 @@
 // exercised on every test host without touching the real Keychain.
 mod secrets {
     use std::borrow::Cow;
+    use std::collections::BTreeSet;
     use std::sync::Mutex;
-    static VALUES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    static REGISTRY: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
     pub fn register(value: &str) {
-        if let Ok(mut values) = VALUES.lock() {
-            values.push(value.to_string());
+        if value.is_empty() {
+            return;
+        }
+        if let Ok(mut set) = REGISTRY.lock() {
+            set.insert(value.to_string());
         }
     }
+
     pub fn redact(text: &str) -> Cow<'_, str> {
-        let Ok(values) = VALUES.lock() else {
+        let Ok(set) = REGISTRY.lock() else {
             return Cow::Borrowed(text);
         };
-        let mut output = text.to_string();
-        for value in values.iter() {
-            output = output.replace(value, "***");
+        let mut values: Vec<&String> = set.iter().collect();
+        values.sort_by_key(|value| std::cmp::Reverse(value.len()));
+        let mut out: Option<String> = None;
+        for value in values {
+            let haystack = out.as_deref().unwrap_or(text);
+            if haystack.contains(value.as_str()) {
+                out = Some(haystack.replace(value.as_str(), "***"));
+            }
         }
-        if output == text {
-            Cow::Borrowed(text)
-        } else {
-            Cow::Owned(output)
+        match out {
+            Some(s) => Cow::Owned(s),
+            None => Cow::Borrowed(text),
         }
     }
 }
+#[path = "../src/os_entropy.rs"]
+mod os_entropy;
 #[path = "../src/secret_provider.rs"]
 mod secret_provider;
 #[path = "../src/testutil.rs"]

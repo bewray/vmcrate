@@ -72,6 +72,8 @@ mod secrets {
 
 #[path = "../src/network_policy.rs"]
 mod network_policy;
+#[path = "../src/os_entropy.rs"]
+mod os_entropy;
 #[path = "../src/sandbox_broker.rs"]
 mod sandbox_broker;
 #[path = "../src/secret_provider.rs"]

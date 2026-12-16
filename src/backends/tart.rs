@@ -521,17 +521,25 @@ OCI    ghcr.io/cirruslabs/macos-tahoe-base:latest   50 GB 33 GB 10 hours ago sto
     #[test]
     fn run_args_sanitized_mount_uses_copy_ro() {
         // vm_sync_root = $STATE_DIR/sync/<vm name>; copy = <vm_sync_root>/<alias>
+        // Argument assembly is pure; this does not run Tart on Windows.
+        #[cfg(windows)]
+        let (sync_root, expected) = (
+            r"C:\state\sync\sandbox-x",
+            r"--dir=proj:C:\state\sync\sandbox-x\proj:ro",
+        );
+        #[cfg(not(windows))]
+        let (sync_root, expected) = (
+            "/state/sync/sandbox-x",
+            "--dir=proj:/state/sync/sandbox-x/proj:ro",
+        );
         let args = TartBackend.build_run_args(
             false,
             "macos",
             "no",
             &[m("/Users/u/Dev/proj", "proj", "sanitize")],
-            Path::new("/state/sync/sandbox-x"),
+            Path::new(sync_root),
         );
-        assert_eq!(
-            args,
-            vec!["--no-graphics", "--dir=proj:/state/sync/sandbox-x/proj:ro"]
-        );
+        assert_eq!(args, vec!["--no-graphics", expected]);
     }
 
     #[test]
