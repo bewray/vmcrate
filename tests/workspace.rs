@@ -48,15 +48,22 @@ impl Drop for Temp {
 }
 
 fn git(path: &Path, args: &[&str]) {
+    let _ = git_text(path, args);
+}
+
+fn git_text(path: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(args)
+        .output()
+        .unwrap();
     assert!(
-        Command::new("git")
-            .arg("-C")
-            .arg(path)
-            .args(args)
-            .status()
-            .unwrap()
-            .success()
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
+    String::from_utf8(output.stdout).unwrap()
 }
 
 #[test]
@@ -135,7 +142,7 @@ fn local_git_fsmonitor_hook_is_disabled_during_preflight() {
 }
 
 #[test]
-fn escaping_symlinks_and_symlinked_state_paths_are_rejected() {
+fn escaping_committed_symlink_is_rejected() {
     let temp = Temp::new();
     let repo = temp.0.join("repo");
     fs::create_dir_all(&repo).unwrap();
@@ -143,12 +150,66 @@ fn escaping_symlinks_and_symlinked_state_paths_are_rejected() {
     git(&repo, &["config", "user.name", "Test"]);
     git(&repo, &["config", "user.email", "test@example.invalid"]);
     #[cfg(unix)]
-    std::os::unix::fs::symlink("../../outside", repo.join("escape")).unwrap();
-    git(&repo, &["add", "escape"]);
+    {
+        std::os::unix::fs::symlink("../../outside", repo.join("escape")).unwrap();
+        git(&repo, &["add", "escape"]);
+    }
+    #[cfg(windows)]
+    {
+        // A clean mode-120000 Git tree needs no OS symlink privilege.
+        git(&repo, &["config", "--local", "core.symlinks", "false"]);
+        git(&repo, &["config", "--local", "core.autocrlf", "false"]);
+        let contents = temp.0.join("fixture-blob");
+        fs::write(&contents, b"../../outside").unwrap();
+        let oid = git_text(
+            &repo,
+            &[
+                "hash-object",
+                "-w",
+                "--no-filters",
+                "--",
+                contents.to_str().unwrap(),
+            ],
+        );
+        let entry = format!("120000,{},escape", oid.trim());
+        git(&repo, &["update-index", "--add", "--cacheinfo", &entry]);
+        git(&repo, &["checkout", "--", "escape"]);
+        assert_eq!(fs::read(repo.join("escape")).unwrap(), b"../../outside");
+    }
     git(&repo, &["commit", "-qm", "initial"]);
+    assert!(git_text(&repo, &["ls-tree", "HEAD", "--", "escape"]).starts_with("120000 blob "));
+    assert!(git_text(&repo, &["status", "--porcelain"]).is_empty());
     let snapshot = temp.0.join("snapshot");
-    assert!(workspace::create_snapshot(&repo, &snapshot, std::slice::from_ref(&temp.0)).is_err());
+    let error = workspace::create_snapshot(&repo, &snapshot, std::slice::from_ref(&temp.0))
+        .expect_err("escaping committed symlink must be refused");
+    assert!(
+        error
+            .to_string()
+            .contains("symlink escapes the private snapshot"),
+        "{error}"
+    );
     assert!(!snapshot.exists());
+}
+
+/// This is a real OS directory symlink, not a Git mode-120000 entry.
+/// Run explicitly on a Windows host with verified symlink privilege.
+#[test]
+#[cfg(any(unix, windows))]
+#[cfg_attr(
+    windows,
+    ignore = "requires Windows Developer Mode or SeCreateSymbolicLinkPrivilege; run explicitly on an eligible host"
+)]
+fn symlinked_state_parent_is_rejected() {
+    let temp = Temp::new();
+    let repo = temp.0.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["config", "user.email", "test@example.invalid"]);
+    fs::write(repo.join("tracked.txt"), b"tracked\n").unwrap();
+    git(&repo, &["add", "tracked.txt"]);
+    git(&repo, &["commit", "-qm", "initial"]);
+    assert!(git_text(&repo, &["status", "--porcelain"]).is_empty());
 
     let external = temp.0.join("external");
     fs::create_dir(&external).unwrap();
@@ -156,14 +217,16 @@ fn escaping_symlinks_and_symlinked_state_paths_are_rejected() {
     fs::create_dir(&state).unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(&external, state.join("workspaces")).unwrap();
-    assert!(
-        workspace::create_snapshot(
-            &repo,
-            &state.join("workspaces/run"),
-            std::slice::from_ref(&temp.0),
-        )
-        .is_err()
-    );
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(&external, state.join("workspaces"))
+        .expect("directory symlink fixture requires Windows Developer Mode or symlink privilege");
+    let error = workspace::create_snapshot(
+        &repo,
+        &state.join("workspaces/run"),
+        std::slice::from_ref(&temp.0),
+    )
+    .expect_err("symlinked snapshot parent must be refused");
+    assert!(error.to_string().contains("symbolic link"), "{error}");
     assert!(fs::read_dir(&external).unwrap().next().is_none());
 }
 
@@ -244,30 +307,63 @@ fn diff_apply_updates_host_and_advances_baseline_idempotently() {
     fs::write(snapshot.path.join("new.txt"), "new file\n").unwrap();
     let diff = workspace::diff_working_snapshot(&snapshot).unwrap();
     assert_eq!(diff.len(), 2);
-    assert_eq!(
-        workspace::apply_working_snapshot(&mut snapshot)
-            .unwrap()
-            .len(),
-        2
-    );
-    assert_eq!(
-        fs::read_to_string(repo.join("edit.txt")).unwrap(),
-        "after\n"
-    );
-    assert_eq!(
-        fs::read_to_string(repo.join("new.txt")).unwrap(),
-        "new file\n"
-    );
-    assert!(
-        workspace::diff_working_snapshot(&snapshot)
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        workspace::apply_working_snapshot(&mut snapshot)
-            .unwrap()
-            .is_empty()
-    );
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            workspace::apply_working_snapshot(&mut snapshot)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            fs::read_to_string(repo.join("edit.txt")).unwrap(),
+            "after\n"
+        );
+        assert_eq!(
+            fs::read_to_string(repo.join("new.txt")).unwrap(),
+            "new file\n"
+        );
+        assert!(
+            workspace::diff_working_snapshot(&snapshot)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            workspace::apply_working_snapshot(&mut snapshot)
+                .unwrap()
+                .is_empty()
+        );
+    }
+    #[cfg(not(unix))]
+    {
+        // No descriptor-pinned host writes here. Prove refusal kept both
+        // the host workspace and the snapshot's baseline unchanged.
+        let index_before = fs::read(repo.join(".git/index")).unwrap();
+        let baseline = snapshot.baseline_path.join("edit.txt");
+        let baseline_before = fs::read(&baseline).unwrap();
+        let error = workspace::apply_working_snapshot(&mut snapshot)
+            .expect_err("Windows workspace apply must refuse explicitly");
+        assert!(
+            error
+                .to_string()
+                .contains("workspace apply requires Unix *at() syscalls"),
+            "{error}"
+        );
+        assert_eq!(fs::read(repo.join("edit.txt")).unwrap(), b"before\n");
+        assert!(!repo.join("new.txt").exists());
+        assert_eq!(fs::read(repo.join(".git/index")).unwrap(), index_before);
+        assert_eq!(fs::read(baseline).unwrap(), baseline_before);
+        assert!(!snapshot.baseline_path.join("new.txt").exists());
+        assert_eq!(
+            fs::read(snapshot.path.join("edit.txt")).unwrap(),
+            b"after\n"
+        );
+        assert_eq!(
+            fs::read(snapshot.path.join("new.txt")).unwrap(),
+            b"new file\n"
+        );
+        assert_eq!(workspace::diff_working_snapshot(&snapshot).unwrap(), diff);
+    }
 }
 
 #[test]
