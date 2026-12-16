@@ -525,8 +525,9 @@ fn open_read_record(path: &Path) -> Result<File> {
 }
 
 fn write_sync(file: &mut File, bytes: &[u8]) -> Result<()> {
-    file.write_all(bytes)?;
-    file.sync_all()?;
+    file.write_all(bytes)
+        .context("cannot write journal file bytes")?;
+    file.sync_all().context("cannot sync journal file bytes")?;
     Ok(())
 }
 
@@ -547,17 +548,37 @@ fn atomic_replace(path: &Path, content: &str) -> Result<()> {
             .write(true)
             .create_new(true)
             .mode_if_unix(FILE_MODE)
-            .open(&temp)?;
-        write_sync(&mut file, content.as_bytes())?;
-        check_file(&file, &temp)?;
+            .open(&temp)
+            .with_context(|| {
+                format!("cannot reserve temporary journal record {}", temp.display())
+            })?;
+        write_sync(&mut file, content.as_bytes()).with_context(|| {
+            format!("cannot persist temporary journal record {}", temp.display())
+        })?;
+        check_file(&file, &temp).with_context(|| {
+            format!("cannot verify temporary journal record {}", temp.display())
+        })?;
         drop(file);
         fs::rename(&temp, path).with_context(|| {
             format!(
-                "cannot finalize operation journal record {}",
+                "cannot atomically rename operation journal record {}",
                 path.display()
             )
         })?;
-        File::open(parent)?.sync_all()?;
+        File::open(parent)
+            .with_context(|| {
+                format!(
+                    "cannot open operation journal parent directory after rename: {}",
+                    parent.display()
+                )
+            })?
+            .sync_all()
+            .with_context(|| {
+                format!(
+                    "cannot sync operation journal parent directory after rename: {}",
+                    parent.display()
+                )
+            })?;
         Ok(())
     })();
     if result.is_err() {
@@ -701,6 +722,22 @@ mod tests {
             .collect();
         assert!(temps.is_empty(), "leftover temp files: {temps:?}");
         assert_eq!(read_for_vm(&state, "vm-seven"), JournalObservation::Clean);
+    }
+
+    #[test]
+    fn atomic_replace_reports_rename_failure_without_removing_destination() {
+        let root = TempDir::new(&std::env::temp_dir(), "operation-journal-rename");
+        let destination = root.path().join("occupied.toml");
+        fs::create_dir(&destination).unwrap();
+        let marker = destination.join("retained");
+        fs::write(&marker, b"keep").unwrap();
+
+        let error = atomic_replace(&destination, "unused").unwrap_err();
+
+        assert!(error.to_string().contains("cannot atomically rename"));
+        assert!(error.downcast_ref::<std::io::Error>().is_some());
+        assert_eq!(fs::read(marker).unwrap(), b"keep");
+        assert!(!root.path().join(".tmp-occupied").exists());
     }
 
     #[test]
