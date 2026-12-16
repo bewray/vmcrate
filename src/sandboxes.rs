@@ -420,10 +420,18 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .into_owned();
-        assert_eq!(
-            resolve("tart-linux-rosetta", &cfg).unwrap().guest,
-            GuestOs::Linux
-        );
+        let resolved = resolve("tart-linux-rosetta", &cfg);
+        if matches!(
+            crate::platform::detect_host(),
+            HostOs::Macos | HostOs::Linux
+        ) {
+            assert_eq!(resolved.unwrap().guest, GuestOs::Linux);
+        } else {
+            assert_eq!(
+                resolved.unwrap_err().to_string(),
+                "sandbox profile 'tart-linux-rosetta' is unavailable on this host: backend 'tart' is not supported on this host"
+            );
+        }
         assert!(
             resolve("made-up", &cfg)
                 .unwrap_err()
@@ -455,8 +463,9 @@ mod tests {
     #[test]
     fn missing_backend_executable_makes_profiles_unavailable() {
         let mut cfg = test_cfg();
-        cfg.tart_bin = "/missing-vmcrate-test/tart".into();
-        cfg.vetu_bin = "/missing-vmcrate-test/vetu".into();
+        let dir = crate::testutil::TempDir::new(&std::env::temp_dir(), "missing-vmcrate-test");
+        cfg.tart_bin = dir.path().join("tart").display().to_string();
+        cfg.vetu_bin = dir.path().join("vetu").display().to_string();
         let entries = catalog(&cfg);
         for name in [
             "tart-macos",
@@ -468,12 +477,15 @@ mod tests {
             assert!(!entry.available, "{name} must require its backend binary");
         }
         let error = resolve("tart-linux", &cfg).unwrap_err().to_string();
-        assert!(
-            error.contains(
-                "sandbox profile 'tart-linux' is unavailable: tart backend runtime is unavailable"
-            ),
-            "{error}"
-        );
+        let expected = if matches!(
+            crate::platform::detect_host(),
+            HostOs::Macos | HostOs::Linux
+        ) {
+            "sandbox profile 'tart-linux' is unavailable: tart backend runtime is unavailable"
+        } else {
+            "sandbox profile 'tart-linux' is unavailable on this host: backend 'tart' is not supported on this host"
+        };
+        assert_eq!(error, expected);
     }
 
     /// B3.4: the Hyper-V profiles stay reserved with no capability claims

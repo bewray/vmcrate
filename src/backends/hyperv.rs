@@ -1322,15 +1322,21 @@ mod windows_impl {
             };
             // A UNC-shaped path uses host separators without a drive colon.
             // Drive-letter markers remain a separate unsupported contract.
-            let sync_root = Path::new(r"\\server\share\sync");
-            let args = backend.build_run_args(false, "windows", "no", &[sanitized], sync_root);
-            assert_eq!(
-                args,
-                vec![r"--push-mount=sec:\\server\share\sync\sec:windows"]
+            #[cfg(windows)]
+            let (sync_root, expected_source, expected_marker) = (
+                r"\\server\share\sync",
+                r"\\server\share\sync\sec",
+                r"--push-mount=sec:\\server\share\sync\sec:windows",
             );
+            #[cfg(not(windows))]
+            let (sync_root, expected_source, expected_marker) =
+                ("/sync", "/sync/sec", "--push-mount=sec:/sync/sec:windows");
+            let args =
+                backend.build_run_args(false, "windows", "no", &[sanitized], Path::new(sync_root));
+            assert_eq!(args, vec![expected_marker]);
             let pushed = parse_push_mount_arg(&args[0]).unwrap();
             assert_eq!(pushed.alias, "sec");
-            assert_eq!(pushed.source, Path::new(r"\\server\share\sync\sec"));
+            assert_eq!(pushed.source, Path::new(expected_source));
             assert_eq!(pushed.guest, GuestOs::Windows);
             // GUI keeps the viewer marker next to the pushes
             assert_eq!(

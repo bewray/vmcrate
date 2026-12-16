@@ -578,18 +578,36 @@ mod tests {
 
     #[test]
     fn env_source_shell_wins_over_file() {
-        // HOME is always set in the test environment; the shell value must
-        // shadow the .env one
-        let src = EnvSource::from_vars(map(&[("HOME", "from-env-file")]));
-        assert_ne!(src.lookup("HOME").as_deref(), Some("from-env-file"));
-        // a .env-only variable is served from the file
-        assert_eq!(
-            src.lookup("VMCRATE_ENVFILE_ONLY").as_deref(),
-            None,
-            "nothing invents values"
-        );
-        let src = EnvSource::from_vars(map(&[("ONLY", "file-value")]));
-        assert_eq!(src.lookup("ONLY").as_deref(), Some("file-value"));
+        const OVERRIDE: &str = "VMCRATE_ENVFILE_TEST_SHELL_VALUE";
+        const FALLBACK: &str = "VMCRATE_ENVFILE_TEST_FILE_VALUE";
+        const MISSING: &str = "VMCRATE_ENVFILE_TEST_MISSING_VALUE";
+
+        // Set up the actual process environment in an isolated test child,
+        // independent of HOME and without racing any other in-process test.
+        if std::env::var(OVERRIDE).as_deref() != Ok("from-shell") {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "envfile::tests::env_source_shell_wins_over_file"])
+                .env(OVERRIDE, "from-shell")
+                .env_remove(FALLBACK)
+                .env_remove(MISSING)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&child.stdout);
+            let stderr = String::from_utf8_lossy(&child.stderr);
+            assert!(
+                child.status.success() && stdout.contains("1 passed"),
+                "env precedence child: {stdout} {stderr}"
+            );
+            return;
+        }
+
+        let src = EnvSource::from_vars(map(&[
+            (OVERRIDE, "from-env-file"),
+            (FALLBACK, "file-value"),
+        ]));
+        assert_eq!(src.lookup(OVERRIDE).as_deref(), Some("from-shell"));
+        assert_eq!(src.lookup(FALLBACK).as_deref(), Some("file-value"));
+        assert_eq!(src.lookup(MISSING), None, "nothing invents values");
     }
 
     #[test]
