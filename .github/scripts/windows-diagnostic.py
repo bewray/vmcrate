@@ -12,7 +12,9 @@ ROOT = Path("windows-diagnostic")
 PLAN = ROOT / "plan.json"
 TAINT = ROOT / "possible-descendants.json"
 KIND = ("lib", "bin", "test")
-INTEGRATION = {"operation_locks", "run", "runs", "tui_background", "workspace"}
+JOURNAL_TARGET = "windows_journal_directory_probe"
+JOURNAL_PROBE = "journal_directory_open_and_flush_are_distinct_observations"
+INTEGRATION = {"operation_locks", "run", "runs", "tui_background", "workspace", JOURNAL_TARGET}
 BROKER_NOT_RUN = "sandbox_broker::provider_transport_tests::"
 TEST = re.compile(r"^(\S+): test$", re.M)
 TOTAL = re.compile(r"^(\d+) tests?, \d+ benchmarks?$", re.M)
@@ -116,6 +118,8 @@ def inventory():
             elif test.startswith(BROKER_NOT_RUN):
                 excluded[test] = "provider fixture awaiting a bounded Windows-safe port"
         selected = sorted(set(all_tests) - excluded.keys())
+        if kind == "test" and name == JOURNAL_TARGET and selected != [JOURNAL_PROBE]:
+            raise ValueError("expected exactly one selected Windows journal probe")
         targets.append({
             "kind": kind, "name": name, "executable": executable,
             "inventory": all_tests, "ignored": sorted(ignored), "not_run": excluded,
@@ -138,8 +142,13 @@ def execute(kind):
     failed_scope = False
     for scope in scopes:
         tests = scope["tests"]
+        arguments = ["--exact", "--test-threads=1"]
+        # Only the single diagnostic emits a successful test's payload.
+        # Its stdout is recorded by invoke() just like every other raw log.
+        if kind == "test" and scope["target"] == JOURNAL_TARGET and tests == [JOURNAL_PROBE]:
+            arguments.append("--nocapture")
         output, process = invoke(
-            scope["executable"], ["--exact", "--test-threads=1", *tests], scope["id"], 75
+            scope["executable"], [*arguments, *tests], scope["id"], 75
         )
         matches = RESULT.findall(output)
         observed = {"passed": None, "failed": None, "ignored": None, "filtered": None}

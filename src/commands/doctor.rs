@@ -314,7 +314,7 @@ fn report(
 mod tests {
     use super::*;
     use crate::config::SecretPolicy;
-    #[cfg(unix)]
+    #[cfg(not(windows))]
     use crate::testutil::TempDir;
     #[cfg(unix)]
     use std::path::Path;
@@ -429,38 +429,52 @@ mod tests {
 
     // ---- windows_checks --------------------------------------------------------
 
-    /// Off Windows the adapter fails closed before anything spawns (the
-    /// production Unix stub, or the real adapter's missing-PowerShell probe on
-    /// test builds). On a Windows host with a real PowerShell this test is
-    /// compiled out.
-    ///
-    /// The PowerShell binary travels through the process-global
-    /// `VMCRATE_HYPERV_POWERSHELL` env seam (the adapter's shim-test seam):
-    /// when a sibling shim test's scope is active — or leaked after a panic —
-    /// the adapter's `require` legitimately succeeds through the fake shim.
-    /// The strict fail-closed assertion therefore applies exactly when the
-    /// resolved binary is absent from this host's PATH; otherwise the test
-    /// pins only the honest line shape.
+    /// Exercise the test adapter's missing-PowerShell probe in a separate
+    /// process so sibling shims cannot change its PowerShell override.
     #[cfg(not(windows))]
     #[test]
     fn windows_checks_fail_closed_without_powershell() {
-        let cfg = missing_bins_cfg();
-        let checks = windows_checks(&cfg);
+        const CASE: &str = "commands::doctor::tests::windows_checks_fail_closed_without_powershell";
+        const CHILD: &str = "VMCRATE_TEST_DOCTOR_MISSING_POWERSHELL_CHILD";
+        const POWERSHELL: &str = "VMCRATE_HYPERV_POWERSHELL";
+        const VERIFIED: &str = "doctor verified missing PowerShell";
+
+        if std::env::var_os(CHILD).as_deref() != Some(std::ffi::OsStr::new("1")) {
+            let dir = TempDir::new(&std::env::temp_dir(), "doctor-missing-powershell");
+            let missing_binary = dir
+                .path()
+                .canonicalize()
+                .unwrap()
+                .join("missing-powershell.exe");
+            assert!(missing_binary.is_absolute() && !missing_binary.exists());
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", CASE, "--nocapture"])
+                .env(CHILD, "1")
+                .env(POWERSHELL, &missing_binary)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success() && stdout.contains(VERIFIED),
+                "isolated doctor check failed: {}\n{stdout}\n{stderr}",
+                output.status
+            );
+            return;
+        }
+
+        let missing = PathBuf::from(std::env::var_os(POWERSHELL).unwrap());
+        assert!(missing.is_absolute() && !missing.exists());
+        let checks = windows_checks(&missing_bins_cfg());
         assert_eq!(checks.len(), 1, "{checks:?}");
         assert_eq!(checks[0].name, "hyperv");
-        let detail = checks[0].detail.clone().unwrap_or_default();
+        assert_eq!(checks[0].status, HostStatus::Fail, "{checks:?}");
+        let detail = checks[0].detail.as_deref().unwrap_or_default();
         assert!(
-            !detail.is_empty(),
-            "the check must carry its hint: {checks:?}"
+            detail.contains("PowerShell") && detail.contains("not found"),
+            "{detail}"
         );
-        let resolved = std::env::var("VMCRATE_HYPERV_POWERSHELL")
-            .unwrap_or_else(|_| "powershell.exe".to_string());
-        if crate::fsx::which(&resolved).is_none() {
-            assert_eq!(checks[0].status, HostStatus::Fail, "{checks:?}");
-            // the adapter's own actionable message is relayed verbatim
-            assert!(detail.contains("PowerShell"), "{detail}");
-            assert!(detail.contains("not found"), "{detail}");
-        }
+        println!("{VERIFIED}");
     }
 
     // ---- dispatch shape --------------------------------------------------------
