@@ -1,9 +1,11 @@
 //! Test-only SDK ABI probe. Only freshly created ordinary directories below a
-//! trusted CI fixture anchor are opened. This is not an arbitrary-path walk.
+//! trusted CI fixture anchor and the NTFS volume root independently identified
+//! from its held handle are inspected. This is not an arbitrary-path walk.
 
 use super::{
-    FixtureDir, HeldDirectory, open_checked_directory, open_checked_directory_with_access,
-    ordinary_ntfs_directory_handle, runner_temp_anchor, unsupported,
+    FixtureDir, HeldDirectory, checked_dos_drive, open_checked_directory,
+    open_checked_directory_with_access, ordinary_ntfs_directory_handle, runner_temp_anchor,
+    unsupported,
 };
 use std::ffi::OsStr;
 use std::fs::File;
@@ -21,7 +23,8 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_NAME_OPENED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_TRAVERSE, GetDriveTypeW, GetFinalPathNameByHandleW, SYNCHRONIZE, VOLUME_NAME_GUID,
+    FILE_TRAVERSE, GETFINALPATHNAMEBYHANDLE_FLAGS, GetDriveTypeW, GetFinalPathNameByHandleW,
+    QueryDosDeviceW, SYNCHRONIZE, VOLUME_NAME_GUID, VOLUME_NAME_NT,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, FILE_OPENED};
@@ -48,7 +51,30 @@ fn single_component(name: &OsStr) -> io::Result<Vec<u16>> {
 }
 
 fn open_relative_existing(parent: &HeldDirectory, name: &OsStr) -> io::Result<HeldDirectory> {
-    let mut wide = single_component(name)?;
+    open_directory(DirectoryName::Child { parent, name })
+}
+
+enum DirectoryName<'a> {
+    Child {
+        parent: &'a HeldDirectory,
+        name: &'a OsStr,
+    },
+    DirectVolumeRoot(&'a DirectVolumeDevice),
+}
+
+fn open_directory(target: DirectoryName<'_>) -> io::Result<HeldDirectory> {
+    let (root, mut wide, access) = match target {
+        DirectoryName::Child { parent, name } => (
+            parent.handle.as_raw_handle(),
+            single_component(name)?,
+            FILE_READ_ATTRIBUTES,
+        ),
+        DirectoryName::DirectVolumeRoot(device) => (
+            null_mut(),
+            device.root_name(),
+            FILE_READ_ATTRIBUTES | FILE_TRAVERSE,
+        ),
+    };
     let bytes = (wide.len() * size_of::<u16>()) as u16;
     let name = UNICODE_STRING {
         Length: bytes,
@@ -57,7 +83,7 @@ fn open_relative_existing(parent: &HeldDirectory, name: &OsStr) -> io::Result<He
     };
     let attributes = OBJECT_ATTRIBUTES {
         Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
-        RootDirectory: parent.handle.as_raw_handle(),
+        RootDirectory: root,
         ObjectName: &name,
         Attributes: OBJ_DONT_REPARSE,
         SecurityDescriptor: null(),
@@ -65,13 +91,14 @@ fn open_relative_existing(parent: &HeldDirectory, name: &OsStr) -> io::Result<He
     };
     let mut opened = null_mut();
     let mut io_status = IO_STATUS_BLOCK::default();
-    // SAFETY: parent owns the live directory handle; input name is a bounded,
-    // counted UTF-16 component, and outputs are live writable objects. OPEN
-    // is the noncreating disposition and no modification access is requested.
+    // SAFETY: the child case borrows the live parent handle and the volume
+    // case has a validated absolute device-root name with a null parent.
+    // Both names are bounded counted UTF-16; outputs are live and writable.
+    // OPEN is noncreating and callers request metadata or traverse access only.
     let status = unsafe {
         NtCreateFile(
             &mut opened,
-            FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            access | SYNCHRONIZE,
             &attributes,
             &mut io_status,
             null(),
@@ -90,17 +117,17 @@ fn open_relative_existing(parent: &HeldDirectory, name: &OsStr) -> io::Result<He
         }));
     }
     if opened.is_null() || opened == INVALID_HANDLE_VALUE {
-        return Err(io::Error::other("relative open returned no handle"));
+        return Err(io::Error::other("native directory open returned no handle"));
     }
     // SAFETY: a nonnegative result with a live handle transfers it here.
     let opened = unsafe { File::from_raw_handle(opened) };
     if status != STATUS_SUCCESS || io_status.Information != FILE_OPENED as usize {
-        return Err(io::Error::other("unverified relative open result"));
+        return Err(io::Error::other("unverified native directory open result"));
     }
     ordinary_ntfs_directory_handle(opened)
 }
 
-fn fixed_volume_guid(dir: &HeldDirectory) -> io::Result<Vec<u16>> {
+fn held_name(dir: &HeldDirectory, volume: GETFINALPATHNAMEBYHANDLE_FLAGS) -> io::Result<Vec<u16>> {
     let mut name = vec![0u16; 32_768];
     // SAFETY: the caller retains the live handle; the output buffer is
     // writable for the stated capacity in UTF-16 units.
@@ -109,7 +136,7 @@ fn fixed_volume_guid(dir: &HeldDirectory) -> io::Result<Vec<u16>> {
             dir.handle.as_raw_handle(),
             name.as_mut_ptr(),
             name.len() as u32,
-            VOLUME_NAME_GUID | FILE_NAME_OPENED,
+            volume | FILE_NAME_OPENED,
         )
     } as usize;
     if len == 0 {
@@ -118,8 +145,13 @@ fn fixed_volume_guid(dir: &HeldDirectory) -> io::Result<Vec<u16>> {
     if len >= name.len() {
         return Err(unsupported("unverified volume name"));
     }
+    name.truncate(len);
+    Ok(name)
+}
+
+fn volume_guid_prefix(name: &[u16]) -> io::Result<&[u16]> {
     let prefix: Vec<_> = r"\\?\Volume{".encode_utf16().collect();
-    let Some(suffix) = name[..len].strip_prefix(prefix.as_slice()) else {
+    let Some(suffix) = name.strip_prefix(prefix.as_slice()) else {
         return Err(unsupported("expected a local volume GUID"));
     };
     let Some(guid) = suffix.get(..36) else {
@@ -136,7 +168,12 @@ fn fixed_volume_guid(dir: &HeldDirectory) -> io::Result<Vec<u16>> {
     {
         return Err(unsupported("invalid local volume GUID"));
     }
-    name.truncate(prefix.len() + 38);
+    Ok(&name[..prefix.len() + 38])
+}
+
+fn fixed_volume_guid(dir: &HeldDirectory) -> io::Result<Vec<u16>> {
+    let name = held_name(dir, VOLUME_NAME_GUID)?;
+    let mut name = volume_guid_prefix(&name)?.to_vec();
     name.push(0);
     // SAFETY: this is only the validated NUL-terminated volume root.
     if unsafe { GetDriveTypeW(name.as_ptr()) } != DRIVE_FIXED {
@@ -182,6 +219,118 @@ fn native_relative_open_matches_existing_owned_ntfs_child() -> io::Result<()> {
             && actual.identity != parent.identity
             && actual.identity.volume_serial == parent.identity.volume_serial,
         "relative handle did not identify the same existing child on the same volume"
+    );
+    Ok(())
+}
+
+#[derive(PartialEq, Eq)]
+struct DirectVolumeDevice(Vec<u16>);
+
+impl DirectVolumeDevice {
+    fn from_mapping(mapping: &[u16]) -> io::Result<Self> {
+        // Reject SUBST, network mappings, historical alternatives and paths
+        // into a device, not just paths outside the namespace.
+        let target = mapping
+            .strip_suffix(&[0, 0])
+            .ok_or_else(|| unsupported("ambiguous DOS drive mapping"))?;
+        let prefix: Vec<_> = r"\Device\HarddiskVolume".encode_utf16().collect();
+        let ordinal = target
+            .strip_prefix(prefix.as_slice())
+            .ok_or_else(|| unsupported("not a direct local disk-device mapping"))?;
+        if ordinal.is_empty()
+            || ordinal.len() > 10
+            || !ordinal
+                .iter()
+                .all(|&unit| u8::try_from(unit).is_ok_and(|byte| byte.is_ascii_digit()))
+        {
+            return Err(unsupported("not a direct local disk-device mapping"));
+        }
+        Ok(Self(target.to_vec()))
+    }
+
+    fn for_dos_drive(drive: u8) -> io::Result<Self> {
+        if !drive.is_ascii_alphabetic() {
+            return Err(unsupported("invalid drive letter"));
+        }
+        let dos = [u16::from(drive), u16::from(b':'), 0];
+        let mut mapping = [0xFFFFu16; 512];
+        // SAFETY: dos is a NUL-terminated device-map key, not a file path.
+        // The writable buffer has the specified number of UTF-16 units.
+        let len =
+            unsafe { QueryDosDeviceW(dos.as_ptr(), mapping.as_mut_ptr(), mapping.len() as u32) }
+                as usize;
+        if len == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mapped = mapping
+            .get(..len)
+            .ok_or_else(|| unsupported("ambiguous DOS drive mapping"))?;
+        Self::from_mapping(mapped)
+    }
+
+    fn root_name(&self) -> Vec<u16> {
+        let mut root = self.0.clone();
+        root.push(u16::from(b'\\'));
+        root
+    }
+}
+
+struct HeldVolumeRoot(HeldDirectory);
+
+impl HeldVolumeRoot {
+    fn verify_owned_fixture_volume(drive: u8, anchor: &HeldDirectory) -> io::Result<Self> {
+        let device = DirectVolumeDevice::for_dos_drive(drive)?;
+        let nt_root = device.root_name();
+        let anchor_nt = held_name(anchor, VOLUME_NAME_NT)?;
+        if !anchor_nt.starts_with(&nt_root) {
+            return Err(unsupported(
+                "fixture anchor is not on the mapped disk volume",
+            ));
+        }
+        let anchor_guid = held_name(anchor, VOLUME_NAME_GUID)?;
+        let anchor_guid = volume_guid_prefix(&anchor_guid)?;
+
+        // Resolve only the validated NT device root. No filesystem open via
+        // the DOS alias, no arbitrary components, and no fallback.
+        let root = open_directory(DirectoryName::DirectVolumeRoot(&device))?;
+        let root_nt = held_name(&root, VOLUME_NAME_NT)?;
+        let root_guid = held_name(&root, VOLUME_NAME_GUID)?;
+        if root_nt != nt_root
+            || root_guid != anchor_guid
+            || root.identity.volume_serial != anchor.identity.volume_serial
+            || root.identity.file_id == [0; 16]
+            || DirectVolumeDevice::for_dos_drive(drive)? != device
+        {
+            return Err(unsupported("unverified direct volume root"));
+        }
+        Ok(Self(root))
+    }
+}
+
+#[test]
+fn direct_volume_mapping_requires_one_exact_device_root() {
+    let encode = |text: &str| text.encode_utf16().chain([0, 0]).collect::<Vec<_>>();
+    // These are only text specimens. No device mapping is installed or opened.
+    assert!(DirectVolumeDevice::from_mapping(&encode(r"\Device\HarddiskVolume8")).is_ok());
+    assert!(DirectVolumeDevice::from_mapping(&encode(r"\Device\HarddiskVolume8\folder")).is_err());
+    assert!(DirectVolumeDevice::from_mapping(&encode(r"\Device\HarddiskVolume")).is_err());
+    assert!(
+        DirectVolumeDevice::from_mapping(&encode(
+            "\\Device\\HarddiskVolume8\0\\Device\\HarddiskVolume9"
+        ))
+        .is_err()
+    );
+}
+
+#[test]
+fn native_direct_ntfs_volume_root_matches_owned_fixture_volume() -> io::Result<()> {
+    let (path, anchor) = runner_temp_anchor()?;
+    let drive = checked_dos_drive(&path, false)?;
+    let root = HeldVolumeRoot::verify_owned_fixture_volume(drive, &anchor)?;
+    assert!(
+        root.0.identity.volume_serial == anchor.identity.volume_serial
+            && root.0.identity != anchor.identity,
+        "expected the distinct root directory on the same owned fixture volume"
     );
     Ok(())
 }
