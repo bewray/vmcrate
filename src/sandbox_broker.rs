@@ -2929,27 +2929,55 @@ mod secret_binding_tests {
 }
 
 #[cfg(test)]
+mod provider_config_tests {
+    use super::*;
+
+    #[test]
+    fn provider_config_disables_redirects_without_starting_transport() {
+        let config = provider_curl_config_prefix(
+            "https://provider.invalid",
+            "http/1.1",
+            Path::new("request.json"),
+        );
+        assert!(config.lines().any(|line| line == "max-redirs = 0"));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod provider_pipe_platform_tests {
+    use super::*;
+    use std::os::windows::io::OwnedHandle;
+    use std::process::ChildStdout;
+
+    #[test]
+    fn bounded_provider_pipe_is_explicitly_unsupported_on_windows() {
+        // Anonymous in-process pipe: no subprocess, socket, credentials or
+        // wait loop. Exercise the production capability seam itself.
+        let (read_end, _write_end) = std::io::pipe().unwrap();
+        let stdout = ChildStdout::from(OwnedHandle::from(read_end));
+        let error = set_pipe_nonblocking(&stdout).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("bounded provider response pipes require Unix descriptor control"),
+            "{error}"
+        );
+    }
+}
+
+// The existing wire fixture requires Unix descriptor control and curl;
+// keep it out of Windows test inventories rather than starting a fixture
+// there and joining a server that the unsupported transport cannot use.
+#[cfg(all(test, unix))]
 mod provider_transport_tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
-    /// C4 isolation class (c), cross-host redirect: the provider transport
-    /// refuses redirects twice. First, curl is configured with
-    /// `max-redirs = 0` — pinned on the generated config so a regression
-    /// cannot silently re-enable following (Authorization/Cookie could then be
-    /// re-emitted to a redirect or changed host). Second, a redirect answer
-    /// that reaches the host anyway fails header validation before any body
-    /// byte is forwarded to the guest.
+    /// A response that reaches the host despite the redirect-off config
+    /// still fails header validation before any body is forwarded.
     #[test]
     fn provider_transport_refuses_cross_host_redirects() {
-        let config = provider_curl_config_prefix(
-            "https://api.openai.com",
-            "http/1.1",
-            Path::new("/tmp/vmcrate-request-body.json"),
-        );
-        assert!(config.contains("\nmax-redirs = 0\n"), "{config}");
-
         // behavioral pin: a 302 answer fails closed
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
