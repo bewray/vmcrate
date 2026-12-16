@@ -1,15 +1,29 @@
 //! Native fixture only: a same-handle owner/DACL snapshot for an empty state
 //! root. This is not authorization to access any files, existing ACLs or writes.
 
-use super::{FixtureDir, HeldDirectory, open_checked_directory_with_access, runner_temp_anchor};
-use std::ffi::c_void;
+use super::relative_directory::{
+    fixed_volume_guid, open_fixture_creation_parent, open_relative_existing, single_component,
+};
+use super::{
+    FixtureDir, HeldDirectory, open_checked_directory_with_access, ordinary_ntfs_directory_handle,
+    runner_temp_anchor,
+};
+use std::ffi::{OsStr, c_void};
+use std::fs::File;
 use std::io;
 use std::mem::offset_of;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
-use std::ptr::null_mut;
-use windows_sys::Win32::Foundation::LocalFree;
+use std::ptr::{null, null_mut};
+use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+use windows_sys::Wdk::Storage::FileSystem::{
+    FILE_CREATE, FILE_DIRECTORY_FILE, FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
+};
+use windows_sys::Win32::Foundation::{
+    INVALID_HANDLE_VALUE, LocalFree, OBJ_DONT_REPARSE, STATUS_OBJECT_NAME_COLLISION,
+    STATUS_SUCCESS, UNICODE_STRING,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
     SDDL_REVISION_1, SE_FILE_OBJECT,
@@ -22,10 +36,13 @@ use windows_sys::Win32::Security::{
     TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, FILE_ALL_ACCESS, FILE_READ_ATTRIBUTES, READ_CONTROL,
+    CreateDirectoryW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL, SYNCHRONIZE,
 };
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::WindowsProgramming::FILE_CREATED;
 
 struct LocalAllocation(*mut c_void);
 
@@ -131,11 +148,7 @@ fn owner_text(user: &ProcessUser) -> io::Result<String> {
     Err(io::Error::other("overlong process owner encoding"))
 }
 
-fn create_fixture_directory(
-    path: PathBuf,
-    user: &ProcessUser,
-    shared: bool,
-) -> io::Result<FixtureDir> {
+fn fixture_descriptor(user: &ProcessUser, shared: bool) -> io::Result<LocalAllocation> {
     let owner = owner_text(user)?;
     // FA is FILE_ALL_ACCESS for the exact owner. The negative control grants
     // directory-listing only to Builtin Users on this empty disposable object.
@@ -162,13 +175,22 @@ fn create_fixture_directory(
     if descriptor.is_null() {
         return Err(io::Error::other("missing fixture security descriptor"));
     }
-    let _allocation = LocalAllocation(descriptor);
+    let allocation = LocalAllocation(descriptor);
     if !(size_of::<SECURITY_DESCRIPTOR_RELATIVE>()..=4096).contains(&(bytes as usize)) {
         return Err(io::Error::other("invalid fixture security descriptor size"));
     }
+    Ok(allocation)
+}
+
+fn create_fixture_directory(
+    path: PathBuf,
+    user: &ProcessUser,
+    shared: bool,
+) -> io::Result<FixtureDir> {
+    let descriptor = fixture_descriptor(user, shared)?;
     let attributes = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: descriptor,
+        lpSecurityDescriptor: descriptor.0,
         bInheritHandle: 0,
     };
     let mut name: Vec<_> = path.as_os_str().encode_wide().collect();
@@ -389,5 +411,137 @@ fn private_empty_state_root_proves_process_owner_and_exact_protected_dacl()
         Err(SnapshotError::AdditionalAccess),
         "the controlled directory-listing ACE must prevent a verified-private result"
     );
+    Ok(())
+}
+
+/// A separately opened and inspected parent that this test created. A native
+/// success here is not a capability to adopt or write to an existing app root.
+struct HeldPrivateFixtureParent(HeldDirectory);
+
+fn create_one_private_leaf(
+    parent: &HeldPrivateFixtureParent,
+    user: &ProcessUser,
+    name: &OsStr,
+) -> io::Result<HeldDirectory> {
+    let mut wide = single_component(name)?;
+    let size = (wide.len() * size_of::<u16>()) as u16;
+    let name = UNICODE_STRING {
+        Length: size,
+        MaximumLength: size,
+        Buffer: wide.as_mut_ptr(),
+    };
+    let descriptor = fixture_descriptor(user, false)?;
+    let attributes = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: parent.0.handle.as_raw_handle(),
+        ObjectName: &name,
+        Attributes: OBJ_DONT_REPARSE,
+        SecurityDescriptor: descriptor.0.cast(),
+        SecurityQualityOfService: null(),
+    };
+    let mut raw = null_mut();
+    let mut info = IO_STATUS_BLOCK::default();
+    // SAFETY: the held parent owns the live handle, with create-child access
+    // only in this disposable fixture. The counted single component, owned
+    // descriptor and writable outputs remain alive across the synchronous call.
+    // FILE_CREATE disallows opening or replacing an existing name.
+    let status = unsafe {
+        NtCreateFile(
+            &mut raw,
+            FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
+            &attributes,
+            &mut info,
+            null(),
+            FILE_ATTRIBUTE_NORMAL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_CREATE,
+            FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+            null(),
+            0,
+        )
+    };
+    if status == STATUS_OBJECT_NAME_COLLISION {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "leaf already exists",
+        ));
+    }
+    if status < 0 || raw.is_null() || raw == INVALID_HANDLE_VALUE {
+        return Err(io::Error::other("private leaf create not confirmed"));
+    }
+    // SAFETY: a nonnegative native status with a valid handle transfers it to
+    // this File even if we must reject an unexpected disposition below.
+    let created = unsafe { File::from_raw_handle(raw) };
+    if status != STATUS_SUCCESS || info.Information != FILE_CREATED as usize {
+        return Err(io::Error::other("missing exclusive new-leaf receipt"));
+    }
+    ordinary_ntfs_directory_handle(created)
+}
+
+struct OwnedEmptyLeaf {
+    // Field order closes the non-delete-sharing handle before known empty cleanup.
+    directory: HeldDirectory,
+    _cleanup: FixtureDir,
+}
+
+#[test]
+fn native_private_leaf_is_created_atomically_below_held_parent_without_replacement()
+-> io::Result<()> {
+    let (path, anchor) = runner_temp_anchor()?;
+    let volume = fixed_volume_guid(&anchor)?;
+    let user = process_user()?;
+    let parent_path = (0..64)
+        .find_map(|index| {
+            match create_fixture_directory(
+                path.join(format!(
+                    "vmcrate-held-private-parent-{}-{index}",
+                    std::process::id()
+                )),
+                &user,
+                false,
+            ) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => None,
+                result => Some(result),
+            }
+        })
+        .ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, "fixture names exhausted"))??;
+    let name = parent_path
+        .0
+        .file_name()
+        .ok_or_else(|| io::Error::other("fixture parent name unavailable"))?;
+    let parent = open_fixture_creation_parent(&anchor, name)?;
+    assert!(
+        fixed_volume_guid(&parent)? == volume
+            && parent.identity.file_id != [0; 16]
+            && parent.identity != anchor.identity,
+        "fixture parent identity not verified"
+    );
+    assert_eq!(private_snapshot(&parent, &user), Ok(()));
+    let parent = HeldPrivateFixtureParent(parent);
+
+    let leaf_name = OsStr::new("new-private-leaf");
+    let directory = create_one_private_leaf(&parent, &user, leaf_name)?;
+    let owned = OwnedEmptyLeaf {
+        directory,
+        _cleanup: FixtureDir(parent_path.0.join(leaf_name)),
+    };
+    assert!(
+        fixed_volume_guid(&owned.directory)? == volume
+            && owned.directory.identity.file_id != [0; 16]
+            && owned.directory.identity != parent.0.identity,
+        "created leaf identity not verified"
+    );
+    assert_eq!(private_snapshot(&owned.directory, &user), Ok(()));
+    assert!(
+        matches!(create_one_private_leaf(&parent, &user, leaf_name),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists),
+        "exclusive create must refuse exactly the previously created name"
+    );
+    let existing = open_relative_existing(&parent.0, leaf_name)?;
+    assert!(
+        existing.identity == owned.directory.identity,
+        "original fixture leaf identity changed after attempted exclusive create"
+    );
+    assert_eq!(private_snapshot(&owned.directory, &user), Ok(()));
     Ok(())
 }

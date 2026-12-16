@@ -22,14 +22,15 @@ use windows_sys::Win32::Foundation::{
     INVALID_HANDLE_VALUE, OBJ_DONT_REPARSE, RtlNtStatusToDosError, STATUS_SUCCESS, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_NAME_OPENED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_TRAVERSE, GETFINALPATHNAMEBYHANDLE_FLAGS, GetDriveTypeW, GetFinalPathNameByHandleW,
-    QueryDosDeviceW, SYNCHRONIZE, VOLUME_NAME_GUID, VOLUME_NAME_NT,
+    FILE_ADD_SUBDIRECTORY, FILE_NAME_OPENED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, GETFINALPATHNAMEBYHANDLE_FLAGS,
+    GetDriveTypeW, GetFinalPathNameByHandleW, QueryDosDeviceW, READ_CONTROL, SYNCHRONIZE,
+    VOLUME_NAME_GUID, VOLUME_NAME_NT,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, FILE_OPENED};
 
-fn single_component(name: &OsStr) -> io::Result<Vec<u16>> {
+pub(super) fn single_component(name: &OsStr) -> io::Result<Vec<u16>> {
     let mut components = Path::new(name).components();
     if !matches!(components.next(), Some(Component::Normal(part)) if part == name)
         || components.next().is_some()
@@ -50,8 +51,18 @@ fn single_component(name: &OsStr) -> io::Result<Vec<u16>> {
     Ok(wide)
 }
 
-fn open_relative_existing(parent: &HeldDirectory, name: &OsStr) -> io::Result<HeldDirectory> {
+pub(super) fn open_relative_existing(
+    parent: &HeldDirectory,
+    name: &OsStr,
+) -> io::Result<HeldDirectory> {
     open_directory(DirectoryName::Child { parent, name })
+}
+
+pub(super) fn open_fixture_creation_parent(
+    anchor: &HeldDirectory,
+    name: &OsStr,
+) -> io::Result<HeldDirectory> {
+    open_directory(DirectoryName::FixtureCreationParent { anchor, name })
 }
 
 enum DirectoryName<'a> {
@@ -59,20 +70,33 @@ enum DirectoryName<'a> {
         parent: &'a HeldDirectory,
         name: &'a OsStr,
     },
+    FixtureCreationParent {
+        anchor: &'a HeldDirectory,
+        name: &'a OsStr,
+    },
     DirectVolumeRoot(&'a DirectVolumeDevice),
 }
 
 fn open_directory(target: DirectoryName<'_>) -> io::Result<HeldDirectory> {
-    let (root, mut wide, access) = match target {
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE;
+    let (root, mut wide, access, share) = match target {
         DirectoryName::Child { parent, name } => (
             parent.handle.as_raw_handle(),
             single_component(name)?,
             FILE_READ_ATTRIBUTES,
+            share | FILE_SHARE_DELETE,
+        ),
+        DirectoryName::FixtureCreationParent { anchor, name } => (
+            anchor.handle.as_raw_handle(),
+            single_component(name)?,
+            FILE_READ_ATTRIBUTES | FILE_TRAVERSE | FILE_ADD_SUBDIRECTORY | READ_CONTROL,
+            share,
         ),
         DirectoryName::DirectVolumeRoot(device) => (
             null_mut(),
             device.root_name(),
             FILE_READ_ATTRIBUTES | FILE_TRAVERSE,
+            share | FILE_SHARE_DELETE,
         ),
     };
     let bytes = (wide.len() * size_of::<u16>()) as u16;
@@ -94,7 +118,7 @@ fn open_directory(target: DirectoryName<'_>) -> io::Result<HeldDirectory> {
     // SAFETY: the child case borrows the live parent handle and the volume
     // case has a validated absolute device-root name with a null parent.
     // Both names are bounded counted UTF-16; outputs are live and writable.
-    // OPEN is noncreating and callers request metadata or traverse access only.
+    // OPEN is noncreating; only the separately typed owned fixture parent receives create-child rights.
     let status = unsafe {
         NtCreateFile(
             &mut opened,
@@ -103,7 +127,7 @@ fn open_directory(target: DirectoryName<'_>) -> io::Result<HeldDirectory> {
             &mut io_status,
             null(),
             0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            share,
             FILE_OPEN,
             FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
             null(),
@@ -171,7 +195,7 @@ fn volume_guid_prefix(name: &[u16]) -> io::Result<&[u16]> {
     Ok(&name[..prefix.len() + 38])
 }
 
-fn fixed_volume_guid(dir: &HeldDirectory) -> io::Result<Vec<u16>> {
+pub(super) fn fixed_volume_guid(dir: &HeldDirectory) -> io::Result<Vec<u16>> {
     let name = held_name(dir, VOLUME_NAME_GUID)?;
     let mut name = volume_guid_prefix(&name)?.to_vec();
     name.push(0);
