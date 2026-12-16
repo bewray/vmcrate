@@ -9,6 +9,8 @@
 
 #[path = "support/windows_private_state_acl.rs"]
 mod private_state_acl;
+#[path = "support/windows_relative_directory.rs"]
+mod relative_directory;
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -83,7 +85,10 @@ fn open_checked_directory_with_access(
     }
 
     // Open the exact spelling being tested.
-    let file = open_read_only(path, access)?;
+    ordinary_ntfs_directory_handle(open_read_only(path, access)?)
+}
+
+fn ordinary_ntfs_directory_handle(file: File) -> io::Result<HeldDirectory> {
     let attributes = file.metadata()?.file_attributes();
     if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 || attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
     {
