@@ -79,9 +79,7 @@ pub fn check_provider_name(name: &str) -> Result<()> {
 /// Random bytes from the OS entropy pool — fail closed, no fallbacks.
 fn random_bytes(n: usize) -> Result<Vec<u8>> {
     let mut buf = vec![0u8; n];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut buf))
-        .with_context(|| "cannot read the OS entropy pool (/dev/urandom)")?;
+    crate::os_entropy::fill(&mut buf)?;
     Ok(buf)
 }
 

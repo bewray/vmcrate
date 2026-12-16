@@ -454,9 +454,8 @@ fn unix_now() -> Result<u64> {
 
 /// Ephemeral 256-bit bearer token for one isolated agent run, bound to its
 /// `run_id` and expiring with the run's wall-clock budget. The runtime worker
-/// mints it host-side from the OS entropy pool (the house
-/// `/dev/urandom` seam of `oauth::random_bytes` and `random_run_id`) and it
-/// reaches the guest only as the `VMCRATE_RUN_TOKEN` environment value of the
+/// mints it host-side using the shared OS entropy source. It reaches the guest
+/// only as the `VMCRATE_RUN_TOKEN` environment value of the
 /// agent launch command — never in confs, journals, or logs. The value is
 /// registered for redaction at mint time and overwritten on drop.
 #[allow(dead_code)] // minted only by the unix-gated runtime worker (`serve`)
@@ -477,9 +476,7 @@ impl RunToken {
             bail!("run wall-clock budget must be a positive number of seconds");
         }
         let mut bytes = [0u8; 32];
-        fs::File::open("/dev/urandom")
-            .and_then(|mut file| file.read_exact(&mut bytes))
-            .context("cannot read the OS entropy pool (/dev/urandom)")?;
+        crate::os_entropy::fill(&mut bytes)?;
         let value = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
         crate::secrets::register(&value);
         Ok(Self {

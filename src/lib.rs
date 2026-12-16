@@ -43,6 +43,7 @@ pub(crate) mod mounts;
 pub(crate) mod net;
 pub(crate) mod network_policy;
 pub(crate) mod oauth;
+pub(crate) mod os_entropy;
 pub(crate) mod provision;
 pub(crate) mod sandbox_broker;
 pub(crate) mod sandbox_runtime;
