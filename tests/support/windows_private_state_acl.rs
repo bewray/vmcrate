@@ -565,12 +565,16 @@ fn native_private_leaf_is_created_atomically_below_held_parent_without_replaceme
 #[test]
 fn native_private_state_replace_reports_visibility_not_crash_durability() -> io::Result<()> {
     use std::ffi::c_void;
-    use windows_sys::Wdk::Storage::FileSystem::{FILE_NON_DIRECTORY_FILE, FILE_OPEN};
-    use windows_sys::Win32::Foundation::{HANDLE, RtlNtStatusToDosError};
+    use windows_sys::Wdk::Storage::FileSystem::{
+        FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_RENAME_INFORMATION, FileRenameInformation,
+        NtSetInformationFile,
+    };
+    use windows_sys::Win32::Foundation::{
+        HANDLE, NTSTATUS, RtlNtStatusToDosError, STATUS_UNSUCCESSFUL,
+    };
     use windows_sys::Win32::Storage::FileSystem::{
-        DELETE, FILE_ADD_SUBDIRECTORY, FILE_GENERIC_READ, FILE_ID_INFO, FILE_RENAME_INFO,
-        FILE_TRAVERSE, FileIdInfo, FileRenameInfo, GetFileInformationByHandleEx,
-        SetFileInformationByHandle,
+        DELETE, FILE_ADD_SUBDIRECTORY, FILE_GENERIC_READ, FILE_ID_INFO, FILE_SHARE_DELETE,
+        FILE_TRAVERSE, FileIdInfo, GetFileInformationByHandleEx,
     };
     use windows_sys::Win32::System::WindowsProgramming::FILE_OPENED;
 
@@ -653,7 +657,7 @@ fn native_private_state_replace_reports_visibility_not_crash_durability() -> io:
                 &mut receipt,
                 null(),
                 FILE_ATTRIBUTE_NORMAL,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | if create { 0 } else { FILE_SHARE_DELETE },
                 disposition,
                 FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
                 null(),
@@ -719,64 +723,109 @@ fn native_private_state_replace_reports_visibility_not_crash_durability() -> io:
     let staged_id = identity(&staged)?;
     assert_ne!(staged_id, old_id);
 
+    // Native FileRenameInformation permits a single basename with a null
+    // RootDirectory: same parent as this held source, not process cwd.
+    // Microsoft ntifs.h FILE_RENAME_INFORMATION and NtSetInformationFile.
     #[repr(C)]
     struct FixtureRename {
         replace: u32,
-        parent: HANDLE,
+        root: HANDLE,
         name_bytes: u32,
         name: [u16; 32],
     }
     const {
-        assert!(offset_of!(FixtureRename, name) == offset_of!(FILE_RENAME_INFO, FileName));
-    }
-    const {
-        assert!(offset_of!(FixtureRename, parent) == offset_of!(FILE_RENAME_INFO, RootDirectory));
-    }
-    const {
+        assert!(align_of::<FixtureRename>() == align_of::<FILE_RENAME_INFORMATION>());
         assert!(
-            offset_of!(FixtureRename, name_bytes) == offset_of!(FILE_RENAME_INFO, FileNameLength)
+            offset_of!(FixtureRename, replace) == offset_of!(FILE_RENAME_INFORMATION, Anonymous)
+        );
+        assert!(offset_of!(FixtureRename, name) == offset_of!(FILE_RENAME_INFORMATION, FileName));
+        assert!(
+            offset_of!(FixtureRename, root) == offset_of!(FILE_RENAME_INFORMATION, RootDirectory)
+        );
+        assert!(
+            offset_of!(FixtureRename, name_bytes)
+                == offset_of!(FILE_RENAME_INFORMATION, FileNameLength)
         );
     }
-    let rename = |replace: bool| -> io::Result<()> {
+    let rename = |replace: bool| -> io::Result<NTSTATUS> {
         let mut info = FixtureRename {
+            // This is the legacy BOOLEAN and zero padding on Windows LE,
+            // not the FileRenameInformationEx flags interface.
             replace: u32::from(replace),
-            parent: parent.handle.as_raw_handle(),
+            root: null_mut(),
             name_bytes: 0,
             name: [0; 32],
         };
         let name = single_component(OsStr::new("published-state"))?;
-        info.name[..name.len()].copy_from_slice(&name);
-        info.name_bytes = (name.len() * size_of::<u16>()) as u32;
-        // SAFETY: aligned Windows FILE_RENAME_INFO-compatible buffer and
-        // both live handles remain allocated throughout the call.
-        if unsafe {
-            SetFileInformationByHandle(
-                staged.as_raw_handle(),
-                FileRenameInfo,
-                (&info as *const FixtureRename).cast::<c_void>(),
-                size_of::<FixtureRename>() as u32,
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
+        if name.len() >= info.name.len() {
+            return Err(io::Error::other("fixture rename basename is overlong"));
         }
-        Ok(())
+        info.name[..name.len()].copy_from_slice(&name);
+        // Counted UTF-16 without NUL; backing storage includes a trailing
+        // zero and at least sizeof(FILE_RENAME_INFORMATION) + name bytes.
+        info.name_bytes = (name.len() * size_of::<u16>()) as u32;
+        let size = size_of::<FILE_RENAME_INFORMATION>() + info.name_bytes as usize;
+        if size > size_of::<FixtureRename>() {
+            return Err(io::Error::other("fixture rename buffer is undersized"));
+        }
+        let mut completion = IO_STATUS_BLOCK::default();
+        completion.Anonymous.Status = STATUS_UNSUCCESSFUL;
+        // SAFETY: the file was opened with DELETE and SYNCHRONIZE plus
+        // FILE_SYNCHRONOUS_IO_NONALERT, so completion is synchronous. Both
+        // aligned buffers outlive the call; the named entry is a fixed
+        // validated single component of the held source's private parent.
+        let status = unsafe {
+            NtSetInformationFile(
+                staged.as_raw_handle(),
+                &mut completion,
+                (&info as *const FixtureRename).cast::<c_void>(),
+                size as u32,
+                FileRenameInformation,
+            )
+        };
+        if status == STATUS_SUCCESS {
+            // SAFETY: synchronous completion of this syscall initializes
+            // the Status field; this is not a completion-port pointer.
+            let completed_status = unsafe { completion.Anonymous.Status };
+            if completed_status != STATUS_SUCCESS {
+                return Err(io::Error::other(format!(
+                    "fixture rename returned success with completion 0x{:08X}",
+                    completed_status as u32
+                )));
+            }
+        }
+        Ok(status)
     };
-    let read_published = || -> io::Result<([u8; 16], [u8; 3])> {
-        let mut file = open("published-state", false)?;
+    let read_state = |name: &str| -> io::Result<([u8; 16], [u8; 3])> {
+        let mut file = open(name, false)?;
         let mut data = [0; 3];
         file.read_exact(&mut data)?;
         assert_eq!(file.read(&mut [0])?, 0);
         Ok((identity(&file)?, data))
     };
-    let collision = rename(false).expect_err("unapproved replacement");
-    assert_eq!(collision.kind(), io::ErrorKind::AlreadyExists);
-    assert_eq!(read_published()?, (old_id, *b"old"));
-    rename(true)?;
+    // Only a definitive collision plus independent evidence that *both*
+    // names still resolve to the expected objects permits the one replace.
+    let status = rename(false)?;
+    if status != STATUS_OBJECT_NAME_COLLISION {
+        return Err(io::Error::other(format!(
+            "fixture no-replace did not report NT name collision: 0x{:08X}",
+            status as u32
+        )));
+    }
+    assert_eq!(read_state("published-state")?, (old_id, *b"old"));
+    assert_eq!(read_state("staged-state")?, (staged_id, *b"new"));
+    assert_eq!(identity(&staged)?, staged_id);
+    let status = rename(true)?;
+    if status != STATUS_SUCCESS {
+        return Err(io::Error::other(format!(
+            "fixture deliberate replace not confirmed: 0x{:08X}",
+            status as u32
+        )));
+    }
     staged.sync_all()?;
     parent.handle.sync_all()?;
     drop(staged);
-    assert_eq!(read_published()?, (staged_id, *b"new"));
+    assert_eq!(read_state("published-state")?, (staged_id, *b"new"));
     assert!(matches!(open("staged-state", false),
         Err(error) if error.kind() == io::ErrorKind::NotFound));
 
