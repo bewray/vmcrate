@@ -689,3 +689,110 @@ fn dispatch_unlocked(ctx: &Ctx, cmd: Cmd) -> Result<i32> {
         Cmd::Runs { action } => runs::run(ctx, action),
     }
 }
+
+#[cfg(all(test, windows))]
+mod journal_admission_tests {
+    use super::*;
+    use crate::backends::BackendKind;
+    use crate::config::{Config, SecretPolicy};
+    use crate::state::State;
+    use clap::Parser;
+    use std::io::ErrorKind;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct EmptyFixtureRoot(PathBuf);
+
+    impl Drop for EmptyFixtureRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+
+    #[test]
+    fn windows_journal_refusal_precedes_lifecycle_dispatch() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "windows-journal-dispatch-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&path).expect("create an exclusive, fresh fixture root");
+        let root = EmptyFixtureRoot(path);
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 0);
+        let cfg = Config {
+            tart_bin: String::new(),
+            vetu_bin: String::new(),
+            micro_bin: String::new(),
+            hyperv_powershell: String::new(),
+            hyperv_vmconnect: String::new(),
+            backend: BackendKind::Avf,
+            locale: crate::i18n::Locale::default(),
+            vm_name_prefix: "sandbox-".into(),
+            image_macos: String::new(),
+            image_linux: String::new(),
+            default_os: "linux".into(),
+            default_ssh_user: String::new(),
+            default_ssh_password: String::new(),
+            default_cpu: "1".into(),
+            default_memory_mb: "1024".into(),
+            default_disk_gb: "8".into(),
+            allowed_mount_roots_raw: String::new(),
+            allowed_mount_roots: vec![],
+            ip_wait_seconds: 1,
+            secret_patterns: vec![],
+            secret_policy: SecretPolicy::Deny,
+            secret_scan_depth: 1,
+            ssh_config_sync: false,
+            state_dir: root.0.clone(),
+            oauth_raw: Default::default(),
+        };
+        let ctx = Ctx {
+            state: State::with_prefix(cfg.state_dir.clone(), &cfg.vm_name_prefix),
+            cfg,
+        };
+        let command = crate::cli::Cli::try_parse_from([
+            "vmcrate", "create", "one", "--driver", "avf", "--user", "fixture",
+        ])
+        .unwrap()
+        .cmd;
+        let name = ctx.normalize_name("one").unwrap();
+        assert!(!ctx.state.conf_file(&name).exists());
+        assert_eq!(ctx.config_for_vm(&name).unwrap().backend, BackendKind::Avf);
+        let Cmd::Create {
+            driver,
+            backend,
+            sandbox,
+            ..
+        } = &command
+        else {
+            panic!("expected create fixture");
+        };
+        assert!(sandbox.is_none());
+        // Explicit --driver avf is reserved, independent of any per-VM
+        // config, even if the journal guard ever regresses.
+        let selected = resolve_driver_flag(driver, backend).unwrap().unwrap();
+        assert_eq!(selected, BackendKind::Avf);
+        let selection_error = crate::backends::select(selected)
+            .err()
+            .expect("AVF must stay reserved");
+        assert!(selection_error.to_string().contains("backend 'avf'"));
+
+        let journal_error = dispatch_journaled(&ctx, command).unwrap_err();
+        assert_eq!(
+            journal_error
+                .downcast_ref::<std::io::Error>()
+                .unwrap()
+                .kind(),
+            ErrorKind::Unsupported
+        );
+        assert!(
+            journal_error
+                .to_string()
+                .contains("not supported on Windows")
+        );
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 0);
+    }
+}

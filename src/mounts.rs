@@ -189,7 +189,7 @@ mod tests {
         let slash = host.replace('\\', "/");
         for path in [&backslash, &slash] {
             assert!(Path::new(path).is_absolute(), "test temp path: {path}");
-            let mut plain = parse_mount_specs(&[path.to_string()]).unwrap();
+            let mut plain = parse_mount_specs(std::slice::from_ref(path)).unwrap();
             let plain = plain.pop().unwrap();
             assert_eq!(plain.host, *path);
             assert!(plain.alias.is_empty());

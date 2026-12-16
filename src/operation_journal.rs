@@ -316,6 +316,15 @@ pub(crate) struct Handle {
 }
 
 pub(crate) fn prepare(state: &State, intent: Intent) -> Result<Handle> {
+    // A directory-flush probe alone cannot establish private, durable
+    // journal writes on Windows. Refuse before inspecting or changing state.
+    if cfg!(windows) {
+        return Err(std::io::Error::new(
+            ErrorKind::Unsupported,
+            "operation journal writes are not supported on Windows: private, durable storage is unavailable",
+        )
+        .into());
+    }
     crate::security::check_vm_name(&intent.vm)?;
     let dir = vm_dir(state, &intent.vm)?;
     prune_old_records(&dir);
@@ -619,6 +628,40 @@ mod tests {
     use super::*;
     use crate::testutil::TempDir;
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_prepare_refuses_before_creating_or_modifying_journal() {
+        let root = TempDir::new(&std::env::temp_dir(), "journal-windows-unsupported");
+        let state = State::new(root.path());
+        let journal = root.path().join("operation-journal");
+        let sentinel = root.path().join("retained");
+        fs::write(&sentinel, b"outside journal").unwrap();
+        let check_refusal = || {
+            let intent = Intent::new(Action::Start, "vm-one".into(), BackendKind::HyperV);
+            let error = prepare(&state, intent).err().expect("prepare must refuse");
+            assert_eq!(
+                error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                ErrorKind::Unsupported
+            );
+            assert!(error.to_string().contains("not supported on Windows"));
+        };
+
+        check_refusal();
+        assert!(!journal.exists());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        assert_eq!(fs::read(&sentinel).unwrap(), b"outside journal");
+
+        fs::create_dir(&journal).unwrap();
+        let retained = journal.join("retained");
+        fs::write(&retained, b"existing journal data").unwrap();
+        check_refusal();
+        assert_eq!(fs::read_dir(&journal).unwrap().count(), 1);
+        assert_eq!(fs::read(&retained).unwrap(), b"existing journal data");
+        assert_eq!(fs::read(&sentinel).unwrap(), b"outside journal");
+    }
+
+    // The positive prepare/finalize fixtures exercise the Unix writer.
+    #[cfg(unix)]
     #[test]
     fn prepared_and_final_records_are_observed_by_vm() {
         let root = TempDir::new(&std::env::temp_dir(), "operation-journal");
@@ -640,15 +683,19 @@ mod tests {
     fn invalid_records_are_not_clean() {
         let root = TempDir::new(&std::env::temp_dir(), "operation-journal-invalid");
         let state = State::new(root.path());
-        let handle = prepare(
-            &state,
-            Intent::new(Action::Stop, "vm-two".into(), BackendKind::Vetu),
-        )
-        .unwrap();
-        fs::write(handle.path, "not = [ valid").unwrap();
+        let dir = vm_dir(&state, "vm-two").unwrap();
+        let mut record = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode_if_unix(FILE_MODE)
+            .open(dir.join("a1-1.toml"))
+            .unwrap();
+        record.write_all(b"not = [ valid").unwrap();
+        drop(record);
         assert_eq!(read_for_vm(&state, "vm-two"), JournalObservation::Invalid);
     }
 
+    #[cfg(unix)]
     #[test]
     fn orphaned_temp_files_do_not_invalidate_the_journal() {
         let root = TempDir::new(&std::env::temp_dir(), "operation-journal-temp");
@@ -687,6 +734,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn stray_non_toml_entry_is_still_invalid() {
         let root = TempDir::new(&std::env::temp_dir(), "operation-journal-nontoml");
@@ -704,6 +752,7 @@ mod tests {
         assert_eq!(read_for_vm(&state, "vm-eight"), JournalObservation::Invalid);
     }
 
+    #[cfg(unix)]
     #[test]
     fn finalization_leaves_no_temp_files() {
         let root = TempDir::new(&std::env::temp_dir(), "operation-journal-finalize");
@@ -740,6 +789,7 @@ mod tests {
         assert!(!root.path().join(".tmp-occupied").exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn command_outcomes_are_saved_without_error_text() {
         let root = TempDir::new(&std::env::temp_dir(), "operation-journal-outcomes");
@@ -757,6 +807,7 @@ mod tests {
         assert_eq!(read_for_vm(&state, "vm-three"), JournalObservation::Clean);
     }
 
+    #[cfg(unix)]
     #[test]
     fn returned_error_is_terminal_but_not_a_failure_claim() {
         let root = TempDir::new(&std::env::temp_dir(), "operation-journal-error");
