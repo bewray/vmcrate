@@ -18,6 +18,43 @@ use crate::ctx::Ctx;
 use crate::operation_journal::{self, JournalObservation};
 use anyhow::Result;
 
+#[cfg(windows)]
+mod windows_state;
+
+enum StateRootSnapshot {
+    #[cfg(windows)]
+    Verified,
+    #[cfg(windows)]
+    NotPrivate,
+    #[cfg(windows)]
+    Unavailable,
+    Unsupported,
+}
+
+/// Report a root-only snapshot for an explicit path without loading config,
+/// opening state contents, or allowing any later state writes.
+pub fn print_state_root(path: &std::path::Path) -> i32 {
+    #[cfg(windows)]
+    let snapshot = windows_state::inspect(path);
+    #[cfg(not(windows))]
+    let snapshot = {
+        let _ = path;
+        StateRootSnapshot::Unsupported
+    };
+    let (status, code) = match snapshot {
+        #[cfg(windows)]
+        StateRootSnapshot::Verified => ("verified_private_snapshot", 0),
+        #[cfg(windows)]
+        StateRootSnapshot::NotPrivate => ("not_private_under_owner_only_policy", 1),
+        #[cfg(windows)]
+        StateRootSnapshot::Unavailable => ("unavailable_or_unverified", 1),
+        StateRootSnapshot::Unsupported => ("unsupported", 2),
+    };
+    println!("state_root: {status}");
+    println!("scope: root metadata only; no state writes or downstream access authorized");
+    code
+}
+
 /// Print bounded host and VM health observations without changing state.
 pub fn run(ctx: &Ctx, raw_name: &str) -> Result<i32> {
     let name = ctx.normalize_name(raw_name)?;

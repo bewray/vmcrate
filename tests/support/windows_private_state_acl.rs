@@ -318,6 +318,38 @@ fn private_empty_state_root_proves_process_owner_and_exact_protected_dacl()
     let user = process_user()?;
     let private = create_fixture_directory(root.0.join("private"), &user, false)?;
     let shared = create_fixture_directory(root.0.join("not-private"), &user, true)?;
+    let forbidden_startup = root.0.join("state-must-not-be-initialized");
+    let no_absolute_scope = PathBuf::from("not-an-absolute-state-root");
+    for (path, code, status) in [
+        (&no_absolute_scope, 2, "unsupported"),
+        (&private.0, 0, "verified_private_snapshot"),
+        (&shared.0, 1, "not_private_under_owner_only_policy"),
+        (&forbidden_startup, 1, "unavailable_or_unverified"),
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_vmcrate"))
+            .args(["doctor", "--state-root"])
+            .arg(path)
+            .env("VMCRATE_STATE_DIR", &forbidden_startup)
+            .output()?;
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "unexpected doctor exit status"
+        );
+        let expected = format!(
+            "state_root: {status}\nscope: root metadata only; no state writes or downstream access authorized\n"
+        );
+        let actual = String::from_utf8(output.stdout)?;
+        assert!(
+            actual.lines().eq(expected.lines()),
+            "unexpected or non-redacted doctor stdout"
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "doctor must not emit startup output"
+        );
+        assert!(!forbidden_startup.exists(), "doctor must not create state");
+    }
     let read_access = FILE_READ_ATTRIBUTES | READ_CONTROL;
     let private = open_checked_directory_with_access(&private.0, false, read_access)?;
     let shared = open_checked_directory_with_access(&shared.0, false, read_access)?;

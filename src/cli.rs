@@ -339,11 +339,19 @@ pub enum Cmd {
         /// Target VM, run, or resource name, depending on the command.
         name: String,
     },
-    /// perform bounded, read-only backend and operation-journal checks for one VM
+    /// inspect a VM or inspect metadata of an explicit Windows state root
     Doctor {
         /// VM name to inspect
-        #[arg(long, value_name = "NAME")]
-        name: String,
+        #[arg(
+            long,
+            value_name = "NAME",
+            required_unless_present = "state_root",
+            conflicts_with = "state_root"
+        )]
+        name: Option<String>,
+        /// Inspect only this existing Windows directory (no state initialization)
+        #[arg(long, value_name = "PATH", required_unless_present = "name")]
+        state_root: Option<std::path::PathBuf>,
     },
     /// copy files between the host and the VM (docker cp syntax: vm:path)
     Cp {

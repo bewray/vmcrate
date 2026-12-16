@@ -507,7 +507,13 @@ fn dispatch_unlocked(ctx: &Ctx, cmd: Cmd) -> Result<i32> {
             json,
         } => events::run(ctx, vm, kind, grep, since, limit, json),
         Cmd::Info { name } => info::run(ctx, &name),
-        Cmd::Doctor { name } => doctor::run(ctx, &name),
+        Cmd::Doctor {
+            name: Some(name),
+            state_root: None,
+        } => doctor::run(ctx, &name),
+        Cmd::Doctor { .. } => {
+            anyhow::bail!("doctor state-root inspection must bypass state startup")
+        }
         Cmd::Cp {
             source,
             destination,

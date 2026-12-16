@@ -24,6 +24,22 @@ fn run() -> i32 {
 
 fn execute_command(cmd: cli::Cmd, verbose: u8, quiet: bool) -> anyhow::Result<i32> {
     let cmd = match cmd {
+        cli::Cmd::Doctor {
+            name: None,
+            state_root: Some(path),
+        } => {
+            return Ok(commands::doctor::print_state_root(&path));
+        }
+        cli::Cmd::Doctor {
+            name: None,
+            state_root: None,
+        }
+        | cli::Cmd::Doctor {
+            name: Some(_),
+            state_root: Some(_),
+        } => {
+            anyhow::bail!("doctor expects exactly one of --name and --state-root");
+        }
         cli::Cmd::SandboxRuntime { config } => {
             commands::runtime_breadcrumb("main.hidden_command");
             return commands::serve_sandbox_runtime(&config);
@@ -92,7 +108,36 @@ fn execute_command(cmd: cli::Cmd, verbose: u8, quiet: bool) -> anyhow::Result<i3
 #[cfg(test)]
 mod tests {
     use super::execute_command;
-    use vmcrate::cli::Cmd;
+    use clap::Parser;
+    use vmcrate::cli::{Cli, Cmd};
+
+    #[test]
+    fn doctor_requires_exactly_one_scope() {
+        assert!(Cli::try_parse_from(["vmcrate", "doctor"]).is_err());
+        assert!(Cli::try_parse_from(["vmcrate", "doctor", "--name", "guest"]).is_ok());
+        assert!(Cli::try_parse_from(["vmcrate", "doctor", "--state-root", "explicit"]).is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "vmcrate",
+                "doctor",
+                "--name",
+                "guest",
+                "--state-root",
+                "explicit"
+            ])
+            .is_err()
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn state_root_doctor_returns_unsupported_without_startup() {
+        let command = Cmd::Doctor {
+            name: None,
+            state_root: Some("explicit".into()),
+        };
+        assert_eq!(execute_command(command, 0, false).unwrap(), 2);
+    }
 
     #[test]
     fn hidden_worker_skips_unrelated_invalid_state_defaults() {
