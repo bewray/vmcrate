@@ -406,6 +406,37 @@ mod remote_argv_tests {
     use super::quote_remote_argv;
     use std::process::Command;
 
+    fn posix_shell_for_test() -> std::path::PathBuf {
+        #[cfg(windows)]
+        {
+            // The guest command syntax remains POSIX on a Windows host.
+            // CI includes Git for Windows; use its real shell rather than
+            // cmd.exe, a WSL launcher, or a test-only parser.
+            let exec = Command::new("git.exe")
+                .arg("--exec-path")
+                .env_remove("GIT_EXEC_PATH")
+                .output()
+                .expect("locate the Git for Windows POSIX shell");
+            assert!(exec.status.success(), "git --exec-path failed");
+            let exec_path = std::path::Path::new(
+                std::str::from_utf8(&exec.stdout)
+                    .expect("Git returned a non-UTF-8 exec path")
+                    .trim(),
+            );
+            assert!(exec_path.is_absolute(), "Git returned a relative exec path");
+            exec_path
+                .ancestors()
+                .map(|dir| dir.join("usr").join("bin").join("sh.exe"))
+                .take(5)
+                .find(|candidate| candidate.is_file())
+                .expect("Git for Windows did not provide usr/bin/sh.exe")
+        }
+        #[cfg(not(windows))]
+        {
+            std::path::PathBuf::from("/bin/sh")
+        }
+    }
+
     #[test]
     fn posix_shell_round_trips_arbitrary_arguments() {
         let argv = [
@@ -427,7 +458,7 @@ mod remote_argv_tests {
             expected.extend_from_slice(arg.as_bytes());
             expected.push(0);
         }
-        let output = Command::new("/bin/sh")
+        let output = Command::new(posix_shell_for_test())
             .arg("-c")
             .arg(remote)
             .output()
