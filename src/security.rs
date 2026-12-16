@@ -9,7 +9,7 @@ use crate::ui;
 use anyhow::{Result, anyhow, bail};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use walkdir::WalkDir;
 
 /// The character whitelist shared by every user-facing token that ends up as
@@ -298,6 +298,23 @@ pub fn scan_exclusions(cfg: &Config, p: &Path) -> Vec<PathBuf> {
     SecretScanner::for_sanitize_copy(cfg).scan(p)
 }
 
+// Diagnostics use '/' between ordinary path components on every host. Keep
+// Path::display's lossy rendering for non-Unicode components, and retain native
+// display for non-relative or special paths (e.g. a strip_prefix fallback).
+fn display_finding_path(path: &Path) -> String {
+    let mut rendered = String::new();
+    for component in path.components() {
+        let Component::Normal(name) = component else {
+            return path.display().to_string();
+        };
+        if !rendered.is_empty() {
+            rendered.push('/');
+        }
+        rendered.push_str(&name.to_string_lossy());
+    }
+    rendered
+}
+
 /// A denial comes back as Err; the command prints it and exits.
 pub fn check_mount_safety(cfg: &Config, raw: &Path, force: bool) -> Result<()> {
     if !raw.is_dir() {
@@ -315,7 +332,7 @@ pub fn check_mount_safety(cfg: &Config, raw: &Path, force: bool) -> Result<()> {
         for f in &findings {
             // render each finding as "    - <path relative to the mount root>"
             let rel = f.strip_prefix(raw).unwrap_or(f);
-            list.push_str(&format!("    - {}\n", rel.display()));
+            list.push_str(&format!("    - {}\n", display_finding_path(rel)));
         }
         if force || cfg.secret_policy == SecretPolicy::Warn {
             ui::warn(format!(
@@ -504,40 +521,40 @@ mod tests {
         fs::write(root.join("proj/.env"), "A=1").unwrap();
         fs::write(root.join("proj/server.pem"), "x").unwrap();
         fs::write(root.join("proj/.env.example"), "A=1").unwrap();
+        fs::write(root.join("proj/.git/objects/old.pem"), "x").unwrap();
         fs::write(root.join("proj/node_modules/pkg/key.pem"), "x").unwrap();
         fs::write(root.join("proj/deep/a/b/c/d/.env"), "A=1").unwrap(); // deeper than SECRET_SCAN_DEPTH
 
         let cfg = test_cfg(&[&root.to_string_lossy()], SecretPolicy::Deny);
         let found = scan_secrets(&cfg, &root.join("proj"));
-        let names: Vec<String> = found
+        let mut relative_paths: Vec<&Path> = found
             .iter()
-            .map(|p| p.strip_prefix(&root).unwrap().display().to_string())
+            .map(|p| p.strip_prefix(&root).unwrap())
             .collect();
-        assert!(names.iter().any(|n| n.ends_with("proj/.ssh")), "{names:?}");
-        assert!(
-            names.iter().any(|n| n.ends_with("proj/.ssh/id_rsa")),
-            "{names:?}"
+        relative_paths.sort_unstable();
+        let proj = Path::new("proj");
+        assert_eq!(
+            relative_paths,
+            [
+                proj.join(".env"),
+                proj.join(".ssh"),
+                proj.join(".ssh").join("id_rsa"),
+                proj.join("server.pem"),
+            ],
+            "only these secrets should be found; examples, helper dirs, and deeper entries are excluded"
         );
-        assert!(names.iter().any(|n| n.ends_with("proj/.env")), "{names:?}");
-        assert!(
-            names.iter().any(|n| n.ends_with("proj/server.pem")),
-            "{names:?}"
-        );
-        assert!(
-            !names.iter().any(|n| n.ends_with(".env.example")),
-            ".env.example must be exempt"
-        );
-        assert!(
-            !names.iter().any(|n| n.contains("node_modules")),
-            "node_modules must be pruned"
-        );
-        assert!(
-            !names.iter().any(|n| n.contains(".git")),
-            ".git must be pruned"
-        );
-        assert!(
-            !names.iter().any(|n| n.ends_with("deep/a/b/c/d/.env")),
-            "depth is capped"
+        let names: Vec<_> = relative_paths
+            .into_iter()
+            .map(display_finding_path)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "proj/.env",
+                "proj/.ssh",
+                "proj/.ssh/id_rsa",
+                "proj/server.pem"
+            ]
         );
     }
 
@@ -559,21 +576,27 @@ mod tests {
 
         let cfg = test_cfg(&[&root.to_string_lossy()], SecretPolicy::Deny);
         let found = scan_secrets(&cfg, &proj);
-        let names: Vec<String> = found
+        let mut relative_paths: Vec<&Path> = found
             .iter()
-            .map(|p| p.strip_prefix(&root).unwrap().display().to_string())
+            .map(|p| p.strip_prefix(&proj).unwrap())
             .collect();
-        assert!(!names.iter().any(|n| n.ends_with(".rs")), "{names:?}");
-        assert!(!names.iter().any(|n| n.ends_with(".go")), "{names:?}");
-        assert!(!names.iter().any(|n| n.ends_with(".py")), "{names:?}");
-        assert!(!names.iter().any(|n| n.ends_with(".ts")), "{names:?}");
-        assert!(
-            names.iter().any(|n| n.ends_with("secrets.yaml")),
-            "{names:?}"
+        relative_paths.sort_unstable();
+        assert_eq!(
+            relative_paths,
+            [Path::new("credentials.json"), Path::new("secrets.yaml")],
+            "only data files should be findings"
         );
-        assert!(
-            names.iter().any(|n| n.ends_with("credentials.json")),
-            "{names:?}"
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn finding_display_preserves_unix_backslash_and_lossy_name() {
+        use std::os::unix::ffi::OsStrExt;
+        let parent = Path::new(r"proj\literal");
+        let file = std::ffi::OsStr::from_bytes(b"key-\xFF.pem");
+        assert_eq!(
+            display_finding_path(&parent.join(file)),
+            r"proj\literal/key-�.pem"
         );
     }
 
@@ -592,6 +615,24 @@ mod tests {
         assert!(
             found.iter().any(|p| p.ends_with(".env")),
             "the root itself must be scanned: {found:?}"
+        );
+    }
+
+    #[test]
+    fn mount_denial_renders_a_nested_finding_with_slash_separators() {
+        let root = tmpdir("finding-report");
+        let proj = root.join("proj");
+        let nested = proj.join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("server.pem"), "x").unwrap();
+
+        let deny = test_cfg(&[&proj.to_string_lossy()], SecretPolicy::Deny);
+        let err = check_mount_safety(&deny, &proj, false)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.lines().any(|line| line == "    - nested/server.pem"),
+            "{err}"
         );
     }
 
