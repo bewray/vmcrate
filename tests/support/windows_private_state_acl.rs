@@ -598,6 +598,49 @@ fn create_owned_test_parent(prefix: &str, user: &ProcessUser) -> io::Result<Held
     Ok(parent)
 }
 
+// Exercise native identity evidence only. No mount policy or allow verdict is
+// wired to this fixture. Its exclusively created objects are left to the runner.
+#[test]
+fn native_private_mount_relationships_distinguish_ancestor_from_sibling() -> io::Result<()> {
+    let user = process_user()?;
+    let parent = HeldPrivateFixtureParent(create_owned_test_parent("relationship", &user)?);
+    let volume = fixed_volume_guid(&parent.0)?;
+    let checked_child = |name| -> io::Result<HeldDirectory> {
+        let created = create_one_private_leaf(&parent, &user, name)?;
+        assert_eq!(private_snapshot(&created, &user), Ok(()));
+        let reopened = open_relative_existing(&parent.0, name)?;
+        assert_eq!(reopened.identity, created.identity);
+        assert_eq!(
+            reopened.identity.volume_serial,
+            parent.0.identity.volume_serial
+        );
+        assert_eq!(fixed_volume_guid(&reopened)?, volume);
+        assert_eq!(fixed_volume_guid(&created)?, volume);
+        assert_ne!(reopened.identity.file_id, [0; 16]);
+        assert_ne!(reopened.identity, parent.0.identity);
+        // Keep the creator's non-delete-sharing handle held through assertions.
+        Ok(created)
+    };
+    let protected = checked_child(OsStr::new("protected-fixture"))?;
+    let sibling = checked_child(OsStr::new("sibling-fixture"))?;
+    assert_ne!(protected.identity, sibling.identity);
+    let target_parent = [&parent.0.identity];
+    let protected_path = [&parent.0.identity, &protected.identity];
+    let target_sibling = [&parent.0.identity, &sibling.identity];
+
+    // The boundary is symmetric: neither targeting the protected leaf itself
+    // nor targeting its enclosing parent is disjoint. Sibling disjointness is
+    // not an allow verdict (other checks are deliberately outside this test).
+    let intersects = |left: &[&super::DirectoryIdentity], right: &[&super::DirectoryIdentity]| {
+        left.starts_with(right) || right.starts_with(left)
+    };
+    assert!(intersects(&protected_path, &protected_path));
+    assert!(intersects(&target_parent, &protected_path));
+    assert!(intersects(&protected_path, &target_parent));
+    assert!(!intersects(&target_sibling, &protected_path));
+    Ok(())
+}
+
 enum FixtureOpen {
     CreateReplacementStage,
     ReadReplacement,
