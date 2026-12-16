@@ -560,27 +560,12 @@ fn native_private_leaf_is_created_atomically_below_held_parent_without_replaceme
     Ok(())
 }
 
-// Diagnostic fixture only: fixed relative leaf names, no production path,
-// retries, enumeration or cleanup. The CI runner owns artifact reclamation.
-#[test]
-fn native_private_state_replace_reports_visibility_not_crash_durability() -> io::Result<()> {
-    use std::ffi::c_void;
-    use windows_sys::Wdk::Storage::FileSystem::{
-        FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_RENAME_INFORMATION, FileRenameInformation,
-        NtSetInformationFile,
-    };
-    use windows_sys::Win32::Foundation::{
-        HANDLE, NTSTATUS, RtlNtStatusToDosError, STATUS_UNSUCCESSFUL,
-    };
-    use windows_sys::Win32::Storage::FileSystem::{
-        DELETE, FILE_ADD_SUBDIRECTORY, FILE_GENERIC_READ, FILE_ID_INFO, FILE_SHARE_DELETE,
-        FILE_TRAVERSE, FileIdInfo, GetFileInformationByHandleEx,
-    };
-    use windows_sys::Win32::System::WindowsProgramming::FILE_OPENED;
+// No cleanup: only the ephemeral runner reclaims this fixture.
+fn create_owned_test_parent(prefix: &str, user: &ProcessUser) -> io::Result<HeldDirectory> {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ADD_SUBDIRECTORY, FILE_TRAVERSE};
 
     let (anchor_path, anchor) = runner_temp_anchor()?;
     let volume = fixed_volume_guid(&anchor)?;
-    let user = process_user()?;
     let anchor_write = open_checked_directory_with_access(
         &anchor_path,
         false,
@@ -599,97 +584,178 @@ fn native_private_state_replace_reports_visibility_not_crash_durability() -> io:
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(io::Error::other)?
         .as_nanos();
-    let fixture_name = format!("vmcrate-state-replace-{}-{nonce}", std::process::id());
+    let fixture_name = format!("vmcrate-{prefix}-{}-{nonce}", std::process::id());
     let parent = create_private_directory(
         &HeldPrivateFixtureParent(anchor_write),
-        &user,
+        user,
         OsStr::new(&fixture_name),
         FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | FILE_TRAVERSE | READ_CONTROL,
     )?;
     assert_eq!(fixed_volume_guid(&parent)?, volume);
     assert_ne!(parent.identity.file_id, [0; 16]);
     assert_ne!(parent.identity, anchor.identity);
-    assert_eq!(private_snapshot(&parent, &user), Ok(()));
+    assert_eq!(private_snapshot(&parent, user), Ok(()));
+    Ok(parent)
+}
+
+enum FixtureOpen {
+    CreateReplacementStage,
+    ReadReplacement,
+    CreateLock,
+    OpenLock,
+}
+
+fn open_owned_fixture_file(
+    parent: &HeldDirectory,
+    user: &ProcessUser,
+    name: &str,
+    mode: FixtureOpen,
+) -> io::Result<File> {
+    use windows_sys::Wdk::Storage::FileSystem::{FILE_NON_DIRECTORY_FILE, FILE_OPEN};
+    use windows_sys::Win32::Foundation::RtlNtStatusToDosError;
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_GENERIC_READ, FILE_SHARE_DELETE};
+    use windows_sys::Win32::System::WindowsProgramming::FILE_OPENED;
+
+    let create = matches!(
+        mode,
+        FixtureOpen::CreateReplacementStage | FixtureOpen::CreateLock
+    );
+    let replacement_stage = matches!(mode, FixtureOpen::CreateReplacementStage);
+    let replacement_read = matches!(mode, FixtureOpen::ReadReplacement);
+    let owner_descriptor = create
+        .then(|| fixture_descriptor(user, false))
+        .transpose()?;
+    let mut wide = single_component(OsStr::new(name))?;
+    let bytes = (wide.len() * size_of::<u16>()) as u16;
+    let name = UNICODE_STRING {
+        Length: bytes,
+        MaximumLength: bytes,
+        Buffer: wide.as_mut_ptr(),
+    };
+    let attributes = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: parent.handle.as_raw_handle(),
+        ObjectName: &name,
+        Attributes: OBJ_DONT_REPARSE,
+        SecurityDescriptor: owner_descriptor
+            .as_ref()
+            .map_or(null(), |item| item.0.cast()),
+        SecurityQualityOfService: null(),
+    };
+    let delete = if replacement_stage { DELETE } else { 0 };
+    let (access, disposition, expected) = if create {
+        (
+            FILE_GENERIC_READ | FILE_GENERIC_WRITE | delete,
+            FILE_CREATE,
+            FILE_CREATED,
+        )
+    } else {
+        (FILE_GENERIC_READ, FILE_OPEN, FILE_OPENED)
+    };
+    let mut handle = null_mut();
+    let mut receipt = IO_STATUS_BLOCK::default();
+    // SAFETY: this ordinary parent, counted name, optional explicit
+    // descriptor and writable outputs live across the synchronous call.
+    let status = unsafe {
+        NtCreateFile(
+            &mut handle,
+            access | READ_CONTROL | SYNCHRONIZE,
+            &attributes,
+            &mut receipt,
+            null(),
+            FILE_ATTRIBUTE_NORMAL,
+            FILE_SHARE_READ
+                | FILE_SHARE_WRITE
+                | if replacement_read {
+                    FILE_SHARE_DELETE
+                } else {
+                    0
+                },
+            disposition,
+            FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+            null(),
+            0,
+        )
+    };
+    if status < 0 {
+        // SAFETY: value-only NTSTATUS conversion.
+        return Err(io::Error::from_raw_os_error(unsafe {
+            RtlNtStatusToDosError(status) as i32
+        }));
+    }
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::other("fixture file has no handle"));
+    }
+    // SAFETY: the native call transferred this live handle.
+    let file = unsafe { File::from_raw_handle(handle) };
+    if status != STATUS_SUCCESS || receipt.Information != expected as usize {
+        return Err(io::Error::other("fixture file disposition unverified"));
+    }
+    use std::os::windows::fs::MetadataExt as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    };
+    if file.metadata()?.file_attributes()
+        & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
+        != 0
+    {
+        return Err(io::Error::other("fixture file is not ordinary"));
+    }
+    assert_eq!(private_file_snapshot(&file, user), Ok(()));
+    Ok(file)
+}
+
+fn fixture_file_identity(parent: &HeldDirectory, file: &File) -> io::Result<[u8; 16]> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: live handle and correctly aligned, sized output.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&mut info as *mut FILE_ID_INFO).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    assert_eq!(info.VolumeSerialNumber, parent.identity.volume_serial);
+    assert_ne!(info.FileId.Identifier, [0; 16]);
+    Ok(info.FileId.Identifier)
+}
+
+// Diagnostic fixture only: fixed relative leaf names, no production path,
+// retries, enumeration or cleanup. The CI runner owns artifact reclamation.
+#[test]
+fn native_private_state_replace_reports_visibility_not_crash_durability() -> io::Result<()> {
+    use std::ffi::c_void;
+    use windows_sys::Wdk::Storage::FileSystem::{
+        FILE_RENAME_INFORMATION, FileRenameInformation, NtSetInformationFile,
+    };
+    use windows_sys::Win32::Foundation::{HANDLE, NTSTATUS, STATUS_UNSUCCESSFUL};
+
+    let user = process_user()?;
+    let parent = create_owned_test_parent("state-replace", &user)?;
     // Acknowledgement of a preflight flush is not evidence of crash recovery.
     parent.handle.sync_all().inspect_err(|_| {
         println!("VMCRATE_PRIVATE_STATE_REPLACE directory_flush_preflight=failed power_loss=unproven production=disabled");
     })?;
 
-    let open = |name: &str, create: bool| -> io::Result<File> {
-        let owner_descriptor = create
-            .then(|| fixture_descriptor(&user, false))
-            .transpose()?;
-        let mut wide = single_component(OsStr::new(name))?;
-        let bytes = (wide.len() * size_of::<u16>()) as u16;
-        let name = UNICODE_STRING {
-            Length: bytes,
-            MaximumLength: bytes,
-            Buffer: wide.as_mut_ptr(),
-        };
-        let attributes = OBJECT_ATTRIBUTES {
-            Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
-            RootDirectory: parent.handle.as_raw_handle(),
-            ObjectName: &name,
-            Attributes: OBJ_DONT_REPARSE,
-            SecurityDescriptor: owner_descriptor
-                .as_ref()
-                .map_or(null(), |item| item.0.cast()),
-            SecurityQualityOfService: null(),
-        };
-        let (access, disposition, expected) = if create {
-            (
-                FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE,
-                FILE_CREATE,
-                FILE_CREATED,
-            )
-        } else {
-            (FILE_GENERIC_READ, FILE_OPEN, FILE_OPENED)
-        };
-        let mut handle = null_mut();
-        let mut receipt = IO_STATUS_BLOCK::default();
-        // SAFETY: this ordinary parent, counted name, optional explicit
-        // descriptor and writable outputs live across the synchronous call.
-        let status = unsafe {
-            NtCreateFile(
-                &mut handle,
-                access | READ_CONTROL | SYNCHRONIZE,
-                &attributes,
-                &mut receipt,
-                null(),
-                FILE_ATTRIBUTE_NORMAL,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | if create { 0 } else { FILE_SHARE_DELETE },
-                disposition,
-                FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
-                null(),
-                0,
-            )
-        };
-        if status < 0 {
-            // SAFETY: value-only NTSTATUS conversion.
-            return Err(io::Error::from_raw_os_error(unsafe {
-                RtlNtStatusToDosError(status) as i32
-            }));
-        }
-        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-            return Err(io::Error::other("fixture file has no handle"));
-        }
-        // SAFETY: the native call transferred this live handle.
-        let file = unsafe { File::from_raw_handle(handle) };
-        if status != STATUS_SUCCESS || receipt.Information != expected as usize {
-            return Err(io::Error::other("fixture file disposition unverified"));
-        }
-        use std::os::windows::fs::MetadataExt as _;
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-        };
-        if file.metadata()?.file_attributes()
-            & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
-            != 0
-        {
-            return Err(io::Error::other("fixture file is not ordinary"));
-        }
-        assert_eq!(private_file_snapshot(&file, &user), Ok(()));
-        Ok(file)
+    let open = |name: &str, create| {
+        open_owned_fixture_file(
+            &parent,
+            &user,
+            name,
+            if create {
+                FixtureOpen::CreateReplacementStage
+            } else {
+                FixtureOpen::ReadReplacement
+            },
+        )
     };
     let create = |name: &str, payload: &[u8]| -> io::Result<File> {
         let mut file = open(name, true)?;
@@ -697,24 +763,7 @@ fn native_private_state_replace_reports_visibility_not_crash_durability() -> io:
         file.sync_all()?;
         Ok(file)
     };
-    let identity = |file: &File| -> io::Result<[u8; 16]> {
-        let mut info = FILE_ID_INFO::default();
-        // SAFETY: live handle and correctly aligned, sized output.
-        if unsafe {
-            GetFileInformationByHandleEx(
-                file.as_raw_handle(),
-                FileIdInfo,
-                (&mut info as *mut FILE_ID_INFO).cast(),
-                size_of::<FILE_ID_INFO>() as u32,
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        assert_eq!(info.VolumeSerialNumber, parent.identity.volume_serial);
-        assert_ne!(info.FileId.Identifier, [0; 16]);
-        Ok(info.FileId.Identifier)
-    };
+    let identity = |file: &File| fixture_file_identity(&parent, file);
 
     let old_file = create("published-state", b"old")?;
     let old_id = identity(&old_file)?;
@@ -831,6 +880,87 @@ fn native_private_state_replace_reports_visibility_not_crash_durability() -> io:
 
     println!(
         "VMCRATE_PRIVATE_STATE_REPLACE owner_dacl=ok file_sync=ok replacement_visibility=ok directory_flush=acknowledged power_loss=unproven production=disabled"
+    );
+    Ok(())
+}
+
+/// Diagnostic-only: independently opened handles, one fixed byte range, no
+/// writes, maps, waiting retries, credential paths or recovery claims.
+#[test]
+fn native_private_lock_reports_conflict_and_explicit_handoff() -> io::Result<()> {
+    use windows_sys::Win32::Foundation::ERROR_LOCK_VIOLATION;
+    use windows_sys::Win32::Storage::FileSystem::{
+        LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, UnlockFileEx,
+    };
+    use windows_sys::Win32::System::IO::OVERLAPPED;
+
+    let user = process_user()?;
+    let parent = create_owned_test_parent("state-lock", &user)?;
+    let first = open_owned_fixture_file(&parent, &user, "one-lock", FixtureOpen::CreateLock)?;
+    let second = open_owned_fixture_file(&parent, &user, "one-lock", FixtureOpen::OpenLock)?;
+    let expected = fixture_file_identity(&parent, &first)?;
+    let recheck = || -> io::Result<()> {
+        assert_eq!(private_snapshot(&parent, &user), Ok(()));
+        assert_eq!(fixture_file_identity(&parent, &first)?, expected);
+        assert_eq!(fixture_file_identity(&parent, &second)?, expected);
+        assert_eq!(private_file_snapshot(&first, &user), Ok(()));
+        assert_eq!(private_file_snapshot(&second, &user), Ok(()));
+        Ok(())
+    };
+    let acquire = |file: &File| -> io::Result<()> {
+        let mut range = OVERLAPPED::default(); // offset zero, no event
+        // SAFETY: file is the checked held synchronous NTFS handle, and
+        // FAIL_IMMEDIATELY forbids waiting for a conflicting lock. The
+        // call uses one byte at offset zero; Win32 permits locking past EOF.
+        let result = unsafe {
+            LockFileEx(
+                file.as_raw_handle(),
+                LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                0,
+                1,
+                0,
+                &mut range,
+            )
+        };
+        if result == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    let release = |file: &File| -> io::Result<()> {
+        let mut range = OVERLAPPED::default();
+        // SAFETY: held synchronous handle; same exact offset and length as
+        // the successful lock on this handle, zero reserved field.
+        let result = unsafe { UnlockFileEx(file.as_raw_handle(), 0, 1, 0, &mut range) };
+        if result == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    };
+
+    recheck()?;
+    acquire(&first)?;
+    match acquire(&second) {
+        Err(error) if error.raw_os_error() == Some(ERROR_LOCK_VIOLATION as i32) => {}
+        Err(error) => {
+            return Err(io::Error::other(format!(
+                "private fixture conflict not confirmed: {error}"
+            )));
+        }
+        Ok(()) => {
+            return Err(io::Error::other(
+                "independent fixture handle overlapped exclusive lock",
+            ));
+        }
+    }
+    recheck()?;
+    release(&first)?;
+    recheck()?;
+    acquire(&second)?;
+    recheck()?;
+    release(&second)?;
+    println!(
+        "VMCRATE_PRIVATE_LOCK owner_dacl=ok same_file_id=ok conflict=ERROR_LOCK_VIOLATION handoff=ok crash_recovery=unproven production=disabled"
     );
     Ok(())
 }
