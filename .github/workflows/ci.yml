@@ -2,8 +2,11 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'ci/windows-native']
   pull_request:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -82,6 +85,66 @@ jobs:
           toolchain: 1.100.1
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --locked --all-targets
+
+  windows-native-suite:
+    name: windows-2025 native suite (serial diagnostic; no Hyper-V live)
+    # Diagnostic first run of the full native suite on hosted windows-2025
+    # (repo-pinned MSVC toolchain 1.100.1). The pre-existing `check-windows`
+    # job above is unchanged; this is a separate, separately named job.
+    # PLANNED scopes are listed in the step summary before execution; their
+    # actual status appears only in the following steps' logs — failures are
+    # never retried, skipped or hidden. Hosted Windows has no nested
+    # virtualization: no Hyper-V live scope runs here and none is simulated.
+    # Known deterministic first-run reds (diagnostic, expected): suites whose
+    # fixtures are bash shims cannot spawn on Windows, and the
+    # tests/workspace.rs symlink fixture stages via a unix-only `git add`
+    # that fails on Windows. Both stay red until their fixture ports land
+    # (second package); nothing is skipped or unignored. Retired Compose
+    # ignores remain ignored and are counted by the inventory receipt.
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - name: Compile all test targets (timed compile gate)
+        timeout-minutes: 60
+        run: cargo test --locked --workspace --all-targets --no-run --timings
+      - name: Record test inventory receipts (stderr kept in the log)
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $all = cargo test --locked --workspace --all-targets -- --list
+          if ($LASTEXITCODE -ne 0) { throw "inventory: cargo test --list exited $LASTEXITCODE" }
+          $all | Out-File -Encoding utf8NoBOM test-list.txt
+          $ignoredOnly = cargo test --locked --workspace --all-targets -- --list --ignored
+          if ($LASTEXITCODE -ne 0) { throw "inventory: cargo test --list --ignored exited $LASTEXITCODE" }
+          $ignoredOnly | Out-File -Encoding utf8NoBOM test-list-ignored.txt
+          $total = ($all | Select-String ': test\s*$').Count
+          $ignored = ($ignoredOnly | Select-String ': test\s*$').Count
+          Add-Content $env:GITHUB_STEP_SUMMARY "## Windows native suite receipts (vmcrate)`n`n- runner: $env:RUNNER_OS / $env:ImageOS`n- PLANNED scopes (execution status appears in the later steps' logs; failures stay visible, nothing is retried or hidden):`n  - compile gate: cargo test --locked --workspace --all-targets --no-run --timings`n  - execute: cargo test --locked --workspace --all-targets (RUST_TEST_THREADS=1)`n  - doc: cargo test --locked --workspace --doc`n- tests total (includes ignored): $total`n- ignored (remain ignored): $ignored`n- known deterministic first-run reds (diagnostic, expected): bash-shim fixture suites; tests/workspace.rs symlink fixture (unix-only staging)`n- unexecuted live scopes: Hyper-V (hosted Windows has no nested virtualization; none simulated)"
+      - name: Execute full workspace suite (serial, bounded)
+        timeout-minutes: 50
+        env:
+          RUST_TEST_THREADS: '1'
+        run: cargo test --locked --workspace --all-targets
+      - name: Execute doc tests (bounded)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: cargo test --locked --workspace --doc
+      - name: Upload receipts (timings, test lists)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-native-receipts
+          path: |
+            target/cargo-timings/
+            test-list.txt
+            test-list-ignored.txt
+          if-no-files-found: warn
+          retention-days: 14
 
   advisories:
     name: advisories (cargo-deny)
