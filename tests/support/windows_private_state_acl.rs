@@ -319,6 +319,25 @@ fn private_empty_state_root_proves_process_owner_and_exact_protected_dacl()
     let private = create_fixture_directory(root.0.join("private"), &user, false)?;
     let shared = create_fixture_directory(root.0.join("not-private"), &user, true)?;
     let forbidden_startup = root.0.join("state-must-not-be-initialized");
+    let version = std::process::Command::new(env!("CARGO_BIN_EXE_vmcrate"))
+        .arg("--version")
+        .env("VMCRATE_STATE_DIR", &forbidden_startup)
+        .output()?;
+    assert_eq!(
+        version.status.code(),
+        Some(0),
+        "ordinary CLI startup failed"
+    );
+    assert!(
+        String::from_utf8(version.stdout)?.trim_end()
+            == concat!("vmcrate ", env!("CARGO_PKG_VERSION")),
+        "ordinary CLI version output changed",
+    );
+    assert!(
+        version.stderr.is_empty(),
+        "version must not emit startup output"
+    );
+    assert!(!forbidden_startup.exists(), "version must not create state");
     let no_absolute_scope = PathBuf::from("not-an-absolute-state-root");
     for (path, code, status) in [
         (&no_absolute_scope, 2, "unsupported"),
