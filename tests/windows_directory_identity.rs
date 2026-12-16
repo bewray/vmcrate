@@ -1,11 +1,14 @@
-#![cfg(windows)]
-
 //! Native identity evidence for disposable, ordinary test directories only.
 //! This is not a mount admission check. It does not establish safety of path
 //! traversal, renamed objects, or reparse points in ancestors. CI uses its
 //! configured RUNNER_TEMP. A manual native run must set RUNNER_TEMP explicitly
 //! to an existing, owned ordinary directory on local NTFS; unsupported anchors
 //! fail the test without creating any fixture directories.
+
+#![cfg(windows)]
+
+#[path = "support/windows_private_state_acl.rs"]
+mod private_state_acl;
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -27,13 +30,13 @@ struct DirectoryIdentity {
 }
 
 struct HeldDirectory {
-    _handle: File,
+    handle: File,
     identity: DirectoryIdentity,
 }
 
-fn open_for_attributes(path: &Path) -> io::Result<File> {
+fn open_read_only(path: &Path, access: u32) -> io::Result<File> {
     OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
+        .access_mode(access)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
 }
@@ -63,6 +66,14 @@ fn checked_dos_drive(path: &Path, allow_verbatim: bool) -> io::Result<u8> {
 }
 
 fn open_checked_directory(path: &Path, allow_verbatim: bool) -> io::Result<HeldDirectory> {
+    open_checked_directory_with_access(path, allow_verbatim, FILE_READ_ATTRIBUTES)
+}
+
+fn open_checked_directory_with_access(
+    path: &Path,
+    allow_verbatim: bool,
+    access: u32,
+) -> io::Result<HeldDirectory> {
     // Reject unsupported device, remote and relative spellings before opening.
     let drive = checked_dos_drive(path, allow_verbatim)?;
     let drive_root = [u16::from(drive), u16::from(b':'), u16::from(b'\\'), 0];
@@ -72,7 +83,7 @@ fn open_checked_directory(path: &Path, allow_verbatim: bool) -> io::Result<HeldD
     }
 
     // Open the exact spelling being tested.
-    let file = open_for_attributes(path)?;
+    let file = open_read_only(path, access)?;
     let attributes = file.metadata()?.file_attributes();
     if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 || attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
     {
@@ -123,7 +134,7 @@ fn open_checked_directory(path: &Path, allow_verbatim: bool) -> io::Result<HeldD
         return Err(io::Error::last_os_error());
     }
     Ok(HeldDirectory {
-        _handle: file,
+        handle: file,
         identity: DirectoryIdentity {
             volume_serial: info.VolumeSerialNumber,
             file_id: info.FileId.Identifier,
