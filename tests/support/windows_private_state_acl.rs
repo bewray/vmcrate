@@ -418,9 +418,9 @@ fn private_empty_state_root_proves_process_owner_and_exact_protected_dacl()
     Ok(())
 }
 
-/// A separately opened and inspected test parent: either one the probe
-/// created or the independently owner-verified CI RUNNER_TEMP anchor. This
-/// is not authority to adopt or write to an existing app root.
+/// A separately opened and inspected test parent used only for an exclusive
+/// new directory: either one the probe created or the fixed CI RUNNER_TEMP
+/// namespace. This is not authority to adopt or write to an existing app root.
 struct HeldPrivateFixtureParent(HeldDirectory);
 
 fn create_one_private_leaf(
@@ -560,47 +560,6 @@ fn native_private_leaf_is_created_atomically_below_held_parent_without_replaceme
     Ok(())
 }
 
-// Read-only same-handle owner proof. Do not require a private DACL on the
-// CI-supplied parent: the test creates its own child with a protected DACL.
-fn confirm_fixture_anchor_owner(anchor: &HeldDirectory, user: &ProcessUser) -> io::Result<()> {
-    let mut descriptor = null_mut();
-    let mut owner = null_mut();
-    // SAFETY: the anchor owns the live handle, and outputs are writable.
-    let status = unsafe {
-        GetSecurityInfo(
-            anchor.handle.as_raw_handle(),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION,
-            &mut owner,
-            null_mut(),
-            null_mut(),
-            null_mut(),
-            &mut descriptor,
-        )
-    };
-    if status != 0 || descriptor.is_null() {
-        return Err(io::Error::other("RUNNER_TEMP owner unavailable"));
-    }
-    let _allocation = LocalAllocation(descriptor);
-    // SAFETY: GetSecurityInfo returned this live descriptor.
-    let bytes = unsafe {
-        if IsValidSecurityDescriptor(descriptor) == 0 {
-            return Err(io::Error::other("RUNNER_TEMP descriptor invalid"));
-        }
-        GetSecurityDescriptorLength(descriptor) as usize
-    };
-    if !(size_of::<SECURITY_DESCRIPTOR_RELATIVE>()..=4096).contains(&bytes)
-        || sid_width(descriptor, bytes, owner).is_none()
-    {
-        return Err(io::Error::other("RUNNER_TEMP SID unverified"));
-    }
-    // SAFETY: both SIDs are bounded and owned by live allocations.
-    if unsafe { EqualSid(owner, user.sid) } == 0 {
-        return Err(io::Error::other("RUNNER_TEMP is not owned by this user"));
-    }
-    Ok(())
-}
-
 // Diagnostic fixture only: fixed relative leaf names, no production path,
 // retries, enumeration or cleanup. The CI runner owns artifact reclamation.
 #[test]
@@ -621,7 +580,7 @@ fn native_private_state_replace_reports_visibility_not_crash_durability() -> io:
     let anchor_write = open_checked_directory_with_access(
         &anchor_path,
         false,
-        FILE_READ_ATTRIBUTES | FILE_ADD_SUBDIRECTORY | FILE_TRAVERSE | READ_CONTROL,
+        FILE_READ_ATTRIBUTES | FILE_ADD_SUBDIRECTORY | FILE_TRAVERSE,
     )?;
     if anchor_write.identity != anchor.identity
         || anchor_write.identity.file_id == [0; 16]
@@ -629,7 +588,9 @@ fn native_private_state_replace_reports_visibility_not_crash_durability() -> io:
     {
         return Err(io::Error::other("RUNNER_TEMP identity unverified"));
     }
-    confirm_fixture_anchor_owner(&anchor_write, &user)?;
+    // The runner can provision RUNNER_TEMP under a different SID. It is only
+    // a namespace for FILE_CREATE; no existing child is opened or adopted
+    // there. The first file write is below our new, proven private child.
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(io::Error::other)?
