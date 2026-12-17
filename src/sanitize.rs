@@ -56,10 +56,10 @@ pub fn sync_mount(cfg: &Config, state: &State, name: &str, m: &Mount) -> Result<
 mod tests {
     use super::*;
     use crate::config::split_patterns;
-    use std::path::{Path, PathBuf};
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn cfg() -> Config {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    fn cfg(state_dir: &Path) -> Config {
         Config {
             tart_bin: "tart".into(),
             vetu_bin: "vetu".into(),
@@ -84,47 +84,86 @@ mod tests {
             secret_policy: crate::config::SecretPolicy::Deny,
             secret_scan_depth: 4,
             ssh_config_sync: true,
-            state_dir: PathBuf::from(home),
+            state_dir: state_dir.to_path_buf(),
             oauth_raw: std::collections::BTreeMap::new(),
         }
     }
 
     #[test]
-    fn exclusion_args_are_anchored_relative_paths() {
-        // verify the rsync exclusion building via a dry run of scan_exclusions
-        let c = cfg();
-        let home = std::env::var("HOME").unwrap();
-        let dev = Path::new(&home).join("Dev");
-        let root = crate::testutil::TempDir::new(&dev, "vmcrate-sanitize-test");
+    fn scan_returns_paths_relative_to_the_copy_root() {
+        // This tests the scanner, not mount admission or rsync invocation.
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("vmcrate-sanitize-{}-{nonce}", std::process::id()));
+        // Exclusive and non-recursive: never adopt a colliding temporary path.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        }
+        #[cfg(not(unix))]
+        fs::create_dir(&root).unwrap();
+        let c = cfg(&root);
         let proj = root.join("proj");
-        std::fs::create_dir_all(proj.join(".ssh")).unwrap();
-        std::fs::write(proj.join(".ssh/id_rsa"), "x").unwrap();
-        std::fs::write(proj.join(".env"), "A=1").unwrap();
-        std::fs::write(proj.join(".env.example"), "A=1").unwrap();
-        std::fs::write(proj.join("ok.txt"), "x").unwrap();
+        fs::create_dir(&proj).unwrap();
+        fs::create_dir(proj.join(".ssh")).unwrap();
+        fs::write(proj.join(".ssh/id_rsa"), "x").unwrap();
+        fs::write(proj.join(".env"), "A=1").unwrap();
+        fs::write(proj.join(".env.example"), "A=1").unwrap();
+        fs::write(proj.join("ok.txt"), "x").unwrap();
 
         let found = security::scan_exclusions(&c, &proj);
-        let rels: Vec<String> = found
+        let relative_paths: Vec<&Path> = found
             .iter()
-            .map(|f| format!("/{}", f.strip_prefix(&proj).unwrap().display()))
+            .map(|path| path.strip_prefix(&proj).expect("finding under copy root"))
             .collect();
-        assert!(rels.iter().any(|r| r == "/.ssh"), "{rels:?}");
-        assert!(rels.iter().any(|r| r == "/.ssh/id_rsa"), "{rels:?}");
-        assert!(rels.iter().any(|r| r == "/.env"), "{rels:?}");
-        assert!(
-            !rels.iter().any(|r| r.contains(".env.example")),
-            ".env.example is not a secret: {rels:?}"
-        );
+        assert!(relative_paths.contains(&Path::new(".ssh")));
+        assert!(relative_paths.contains(&Path::new(".ssh").join("id_rsa").as_path()));
+        assert!(relative_paths.contains(&Path::new(".env")));
+        assert!(!relative_paths.contains(&Path::new(".env.example")));
 
-        // without prune: a secret inside node_modules is caught too (unlike the deny scan)
-        std::fs::create_dir_all(proj.join("node_modules/pkg")).unwrap();
-        std::fs::write(proj.join("node_modules/pkg/key.pem"), "x").unwrap();
+        #[cfg(unix)]
+        {
+            // Retain the original assertion about the Unix filter spelling.
+            let anchored: Vec<_> = relative_paths
+                .iter()
+                .map(|path| format!("/{}", path.display()))
+                .collect();
+            assert!(anchored.iter().any(|path| path == "/.ssh/id_rsa"));
+            assert!(anchored.iter().any(|path| path == "/.ssh"));
+            assert!(anchored.iter().any(|path| path == "/.env"));
+        }
+
+        // Without prune: a secret inside node_modules is caught too (unlike the deny scan).
+        fs::create_dir(proj.join("node_modules")).unwrap();
+        fs::create_dir(proj.join("node_modules/pkg")).unwrap();
+        fs::write(proj.join("node_modules/pkg/key.pem"), "x").unwrap();
         let found2 = security::scan_exclusions(&c, &proj);
         assert!(
             found2
                 .iter()
-                .any(|f| f.ends_with("node_modules/pkg/key.pem")),
+                .any(|f| f.ends_with(Path::new("node_modules").join("pkg").join("key.pem"))),
             "the full walk must find secrets inside node_modules"
         );
+        // Remove only the fixture objects we created. Never recurse into an
+        // unexpected directory or adopt a collision; a failed test may leave
+        // its uniquely named fixture behind.
+        for path in [
+            ".ssh/id_rsa",
+            ".env",
+            ".env.example",
+            "ok.txt",
+            "node_modules/pkg/key.pem",
+        ] {
+            fs::remove_file(proj.join(path)).unwrap();
+        }
+        for path in [".ssh", "node_modules/pkg", "node_modules"] {
+            fs::remove_dir(proj.join(path)).unwrap();
+        }
+        fs::remove_dir(proj).unwrap();
+        fs::remove_dir(root).unwrap();
     }
 }

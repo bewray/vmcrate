@@ -219,6 +219,24 @@ fn exit_code(status: std::process::ExitStatus) -> Result<i32> {
     Ok(status.code().unwrap_or(128))
 }
 
+// This path is consumed by guest tmux, not by the Windows/macOS/Linux host.
+// Match slash-delimited POSIX components and refuse non-canonical spellings;
+// this is a lexical check, not a claim about symlinks in the guest.
+fn is_posix_run_workspace(cwd: &str, run_id: &str) -> bool {
+    let Some(cwd) = cwd.strip_prefix('/') else {
+        return false;
+    };
+    let mut parts = cwd.split('/');
+    let required = ["var", "lib", "vmcrate", "workspaces", run_id];
+    required.into_iter().all(|part| parts.next() == Some(part))
+        && parts.all(|part| {
+            !matches!(part, "" | "." | "..")
+                && !part
+                    .bytes()
+                    .any(|byte| byte.is_ascii_control() || byte == b'\\')
+        })
+}
+
 fn validate_spec(spec: &AgentLaunchSpec, model: &str, guest_port: u16) -> Result<()> {
     if spec.agent != AgentKind::Codex {
         bail!("OpenCode session provider configuration is not yet admitted");
@@ -235,15 +253,11 @@ fn validate_spec(spec: &AgentLaunchSpec, model: &str, guest_port: u16) -> Result
     {
         bail!("agent session identifier is not bound to its run ID");
     }
-    if !spec.cwd.is_absolute()
-        || spec
-            .cwd
-            .components()
-            .any(|part| matches!(part, std::path::Component::ParentDir))
-        || !spec
-            .cwd
-            .starts_with(format!("/var/lib/vmcrate/workspaces/{}", spec.run_id))
-    {
+    let guest_cwd = spec
+        .cwd
+        .to_str()
+        .ok_or_else(|| anyhow!("agent cwd is not UTF-8"))?;
+    if !is_posix_run_workspace(guest_cwd, &spec.run_id) {
         bail!("agent cwd is outside the private run workspace");
     }
     if model.is_empty()
@@ -331,6 +345,55 @@ mod tests {
         assert!(config.contains("VMCRATE_BROKER_DUMMY_KEY"));
         assert!(config.contains("wire_api = \"responses\""));
         assert!(!config.contains("sk-"));
+    }
+
+    struct UntouchedTransport;
+
+    impl SessionTransport for UntouchedTransport {
+        fn exec_session(
+            &self,
+            _argv: &[OsString],
+            _input: Option<&[u8]>,
+            _limits: ExecLimits,
+        ) -> Result<ExecOutput> {
+            panic!("invalid workspace must be rejected before any guest command");
+        }
+
+        fn attach_session(&self, _argv: &[OsString]) -> Result<std::process::ExitStatus> {
+            panic!("invalid workspace must be rejected before guest attachment");
+        }
+    }
+
+    #[test]
+    fn session_spec_checks_guest_posix_components_not_host_path_rules() {
+        let mut value = spec();
+        let root = value.cwd.to_str().unwrap().to_string();
+        value.cwd = format!("{root}/checked/out").into();
+        validate_spec(&value, "fixture-model", 32768).unwrap();
+        for cwd in [
+            format!("{root}-sibling"),
+            format!("{root}/../different-run"),
+            format!("{root}/./child"),
+            format!("{root}//child"),
+            format!("{root}/"),
+            format!("{root}/invalid\\separator"),
+            r"C:\var\lib\vmcrate\workspaces\0123456789abcdef0123456789abcdef".into(),
+            root.trim_start_matches('/').into(),
+        ] {
+            value.cwd = cwd.into();
+            let err = start_with(
+                &UntouchedTransport,
+                &value,
+                "fixture-model",
+                32768,
+                &"0".repeat(64),
+            )
+            .unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "agent cwd is outside the private run workspace"
+            );
+        }
     }
 
     #[test]

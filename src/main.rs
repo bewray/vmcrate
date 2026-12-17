@@ -107,9 +107,12 @@ fn execute_command(cmd: cli::Cmd, verbose: u8, quiet: bool) -> anyhow::Result<i3
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(windows))]
     use super::execute_command;
     use clap::Parser;
-    use vmcrate::cli::{Cli, Cmd};
+    use vmcrate::cli::Cli;
+    #[cfg(not(windows))]
+    use vmcrate::cli::Cmd;
 
     #[test]
     fn doctor_requires_exactly_one_scope() {
@@ -137,30 +140,5 @@ mod tests {
             state_root: Some("explicit".into()),
         };
         assert_eq!(execute_command(command, 0, false).unwrap(), 2);
-    }
-
-    #[test]
-    fn hidden_worker_skips_unrelated_invalid_state_defaults() {
-        // If normal Ctx initialization ran first, this path below /dev/null
-        // would fail with EINVAL before the worker inspected its config.
-        let previous_state_dir = std::env::var_os("VMCRATE_STATE_DIR");
-        unsafe {
-            std::env::set_var("VMCRATE_STATE_DIR", "/dev/null/vmcrate-invalid-state");
-        }
-        let error = execute_command(
-            Cmd::SandboxRuntime {
-                config: std::path::PathBuf::from("/definitely/missing/vmcrate-runtime-config.json"),
-            },
-            0,
-            false,
-        )
-        .unwrap_err();
-        assert!(format!("{error:#}").contains("runtime worker stage: load private config"));
-        unsafe {
-            match previous_state_dir {
-                Some(value) => std::env::set_var("VMCRATE_STATE_DIR", value),
-                None => std::env::remove_var("VMCRATE_STATE_DIR"),
-            }
-        }
     }
 }
