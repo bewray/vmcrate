@@ -57,6 +57,7 @@ fn view(record: &RunRecord) -> RunView<'_> {
 
 /// List, inspect, export, archive, or delete persisted agent runs.
 pub fn run(ctx: &Ctx, action: RunsAction) -> Result<i32> {
+    crate::commands::run::require_private_run_storage()?;
     match action {
         RunsAction::List { json, all } => list(ctx, json, all),
         RunsAction::Inspect { name, json } => inspect(ctx, &name, json),
@@ -173,6 +174,7 @@ fn export(ctx: &Ctx, name: &str, out: &Path, force: bool) -> Result<i32> {
 }
 
 fn write_export(path: &Path, bytes: &[u8], force: bool) -> Result<()> {
+    crate::commands::run::require_private_run_storage()?;
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
@@ -217,17 +219,24 @@ fn archive(ctx: &Ctx, name: &str) -> Result<i32> {
 fn archive_record(state_dir: &Path, name: &str) -> Result<()> {
     let mut record = crate::commands::run::load_run_record(state_dir, name)?
         .ok_or_else(|| anyhow!("no persisted agent run named '{name}'"))?;
-    if record.phase == crate::commands::run::RunPhase::Archived {
+    record.phase = archive_phase(record.phase, name)?;
+    crate::commands::run::save_run_record(state_dir, &record.identity, record.phase, false)
+}
+
+fn archive_phase(
+    phase: crate::commands::run::RunPhase,
+    name: &str,
+) -> Result<crate::commands::run::RunPhase> {
+    if phase == crate::commands::run::RunPhase::Archived {
         bail!("run '{name}' is already archived");
     }
     if !matches!(
-        record.phase,
+        phase,
         crate::commands::run::RunPhase::Stopped | crate::commands::run::RunPhase::Failed
     ) {
         bail!("only stopped or failed runs can be archived");
     }
-    record.phase = crate::commands::run::RunPhase::Archived;
-    crate::commands::run::save_run_record(state_dir, &record.identity, record.phase, false)
+    Ok(crate::commands::run::RunPhase::Archived)
 }
 
 fn delete(ctx: &Ctx, name: &str, force: bool) -> Result<i32> {
@@ -256,6 +265,7 @@ fn delete(ctx: &Ctx, name: &str, force: bool) -> Result<i32> {
 }
 
 fn delete_record(state_dir: &Path, name: &str) -> Result<()> {
+    crate::commands::run::require_private_run_storage()?;
     let path = crate::commands::run::run_record_path(state_dir, name)?;
     fs::remove_file(&path).with_context(|| format!("cannot remove run record {}", path.display()))
 }
@@ -301,10 +311,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn export_is_private_and_refuses_overwrite_without_force() {
         let dir = std::env::temp_dir().join(format!("vmcrate-run-export-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir(&dir).unwrap();
         let out = dir.join("record.json");
         write_export(&out, b"{}", false).unwrap();
         assert!(write_export(&out, b"{}", false).is_err());
@@ -322,7 +332,7 @@ mod tests {
     }
 
     #[test]
-    fn exported_view_is_redacted_and_delete_removes_only_record() {
+    fn exported_view_is_redacted() {
         let data = serde_json::to_value(view(&record())).unwrap();
         let object = data.as_object().unwrap();
         for key in [
@@ -333,11 +343,14 @@ mod tests {
         ] {
             assert!(!object.contains_key(key));
         }
+    }
 
+    #[test]
+    #[cfg(unix)]
+    fn delete_removes_only_the_run_record() {
         let state =
             std::env::temp_dir().join(format!("vmcrate-runs-delete-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&state);
-        fs::create_dir_all(&state).unwrap();
+        fs::create_dir(&state).unwrap();
         crate::commands::run::save_run_record(&state, &record().identity, RunPhase::Stopped, true)
             .unwrap();
         let record_path = crate::commands::run::run_record_path(&state, "example").unwrap();
@@ -349,11 +362,84 @@ mod tests {
     }
 
     #[test]
+    fn archive_admission_is_portable() {
+        for phase in [RunPhase::Stopped, RunPhase::Failed] {
+            assert_eq!(archive_phase(phase, "example").unwrap(), RunPhase::Archived);
+        }
+        assert!(
+            archive_phase(RunPhase::AgentRunning, "example")
+                .unwrap_err()
+                .to_string()
+                .contains("only stopped or failed")
+        );
+        assert!(
+            archive_phase(RunPhase::Archived, "example")
+                .unwrap_err()
+                .to_string()
+                .contains("already archived")
+        );
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn unsupported_run_storage_never_inspects_or_changes_known_files() {
+        fn blocked<T>(result: Result<T>) {
+            let error = result.err().expect("private store must not be used");
+            assert_eq!(
+                error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                std::io::ErrorKind::Unsupported
+            );
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "vmcrate-runs-unsupported-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let root = dir.join("agent-runs");
+        let slot = root.join("example");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&slot).unwrap();
+        let known_record = slot.join("run.toml");
+        let export = dir.join("public.json");
+        fs::write(&known_record, b"synthetic unreadable run").unwrap();
+        fs::write(&export, b"keep original output").unwrap();
+        blocked(crate::commands::run::load_run_record(&dir, "example"));
+        blocked(crate::commands::run::save_run_record(
+            &dir,
+            &record().identity,
+            RunPhase::Stopped,
+            false,
+        ));
+        blocked(archive_record(&dir, "example"));
+        blocked(delete_record(&dir, "example"));
+        blocked(write_export(&export, b"replace refused", true));
+        // A regular file as a state root would produce a different error if
+        // an operation reached path validation, even without reading a run.
+        blocked(crate::commands::run::load_run_record(&export, "example"));
+        assert_eq!(
+            fs::read(&known_record).unwrap(),
+            b"synthetic unreadable run"
+        );
+        assert_eq!(fs::read(&export).unwrap(), b"keep original output");
+        assert_eq!(fs::read_dir(&slot).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_file(known_record).unwrap();
+        fs::remove_file(export).unwrap();
+        for path in [slot, root, dir] {
+            fs::remove_dir(path).unwrap();
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn archive_changes_only_the_run_phase() {
         let state =
             std::env::temp_dir().join(format!("vmcrate-runs-archive-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&state);
-        fs::create_dir_all(&state).unwrap();
+        fs::create_dir(&state).unwrap();
         crate::commands::run::save_run_record(&state, &record().identity, RunPhase::Stopped, true)
             .unwrap();
         archive_record(&state, "example").unwrap();

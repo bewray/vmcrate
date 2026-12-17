@@ -118,6 +118,14 @@ fn marker_content(hash: &str) -> String {
     )
 }
 
+fn write_marker(state: &State, vm: &str, seq: usize, slug: &str, hash: &str) -> Result<()> {
+    crate::fsx::write_atomic(
+        &marker_path(state, vm, seq, slug),
+        &marker_content(hash),
+        0o600,
+    )
+}
+
 /// Is this step already done with exactly this content? The lookup goes by
 /// slug, so it works no matter which position the step had in an earlier run.
 pub fn is_done(state: &State, vm: &str, slug: &str, hash: &str) -> bool {
@@ -182,14 +190,50 @@ fn append_log(_state: &State, _vm: &str, _chunk: &str) -> Result<()> {
     )
 }
 
+fn require_recordable(can_record: bool) -> Result<()> {
+    if !can_record {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "guest provisioning requires private logs and atomic markers; unsupported on Windows hosts",
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// Execute one step over ssh and drop a marker on success. Returns false when
 /// the step was skipped (already done with the same content, no --force).
 pub fn run_step(cfg: &Config, state: &State, vm: &str, step: &Step, force: bool) -> Result<bool> {
+    run_step_if_recordable(state, vm, step, force, cfg!(unix), |script, hash| {
+        execute_step(cfg, state, vm, step, script, hash)
+    })
+}
+
+fn run_step_if_recordable(
+    state: &State,
+    vm: &str,
+    step: &Step,
+    force: bool,
+    can_record: bool,
+    execute: impl FnOnce(Vec<u8>, String) -> Result<bool>,
+) -> Result<bool> {
+    require_recordable(can_record)?;
     let script = fs::read(&step.source).with_context(|| format!("cannot read {}", step.source))?;
     let hash = content_sha256(&script);
     if !force && is_done(state, vm, &step.slug, &hash) {
         return Ok(false);
     }
+    execute(script, hash)
+}
+
+fn execute_step(
+    cfg: &Config,
+    state: &State,
+    vm: &str,
+    step: &Step,
+    script: Vec<u8>,
+    hash: String,
+) -> Result<bool> {
     let ip = crate::api::vm_ip(cfg, vm).unwrap_or_default();
     if ip.is_empty() {
         bail!("VM '{vm}' is not running or has no IP");
@@ -251,11 +295,7 @@ pub fn run_step(cfg: &Config, state: &State, vm: &str, step: &Step, force: bool)
     let seq = find_marker(state, vm, &step.slug)
         .map(|(n, _)| n)
         .unwrap_or_else(|| max_seq(state, vm) + 1);
-    crate::fsx::write_atomic(
-        &marker_path(state, vm, seq, &step.slug),
-        &marker_content(&hash),
-        0o600,
-    )?;
+    write_marker(state, vm, seq, &step.slug, &hash)?;
     crate::logging::audit(
         "provision_step_done",
         vm,
@@ -277,6 +317,7 @@ pub fn run_steps(
     force: bool,
     only: Option<&str>,
 ) -> Result<usize> {
+    require_recordable(cfg!(unix))?;
     let steps = build_steps(scripts)?;
     if steps.is_empty() {
         bail!(
@@ -303,17 +344,20 @@ pub fn run_steps(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
-    fn temp_state(tag: &str) -> (crate::testutil::TempDir, State) {
-        // never std::env::temp_dir(): macOS canonicalizes it into a system zone
-        let base = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        let dir = crate::testutil::TempDir::new(
-            &Path::new(&base).join("Dev"),
+    pub(super) fn temp_state(tag: &str) -> (crate::testutil::TempDir, State) {
+        let dir = crate::testutil::TempDir::new_exclusive(
+            &std::env::temp_dir(),
             &format!("vmcrate-prov-{tag}"),
         );
-        let path = dir.path().to_path_buf();
-        (dir, State::new(path))
+        let state = State::new(dir.path());
+        (dir, state)
+    }
+
+    pub(super) fn seed_marker(state: &State, seq: usize, slug: &str, hash: &str) {
+        let path = marker_path(state, "vm", seq, slug);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, marker_content(hash)).unwrap();
     }
 
     #[test]
@@ -331,12 +375,7 @@ mod tests {
         let hash = content_sha256(b"echo hi");
         assert!(!is_done(&state, "vm", "install", &hash));
         // first success writes the next free sequence number
-        crate::fsx::write_atomic(
-            &marker_path(&state, "vm", 1, "install"),
-            &marker_content(&hash),
-            0o600,
-        )
-        .unwrap();
+        seed_marker(&state, 1, "install", &hash);
         assert!(is_done(&state, "vm", "install", &hash));
         assert_eq!(max_seq(&state, "vm"), 1);
         // different content is not done — the step re-runs
@@ -344,29 +383,133 @@ mod tests {
         assert!(!is_done(&state, "vm", "install", &hash2));
         // the re-run overwrites the same marker file, no numbering growth
         let seq = find_marker(&state, "vm", "install").unwrap().0;
-        crate::fsx::write_atomic(
-            &marker_path(&state, "vm", seq, "install"),
-            &marker_content(&hash2),
-            0o600,
-        )
-        .unwrap();
+        seed_marker(&state, seq, "install", &hash2);
         assert_eq!(max_seq(&state, "vm"), 1);
         assert!(is_done(&state, "vm", "install", &hash2));
         assert!(!is_done(&state, "vm", "install", &hash));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn marker_writer_atomically_replaces_private_unix_marker() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_dir, state) = temp_state("atomic");
+        write_marker(&state, "vm", 1, "install", "first").unwrap();
+        write_marker(&state, "vm", 1, "install", "second").unwrap();
+        let marker = marker_path(&state, "vm", 1, "install");
+        assert_eq!(
+            fs::metadata(marker).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(is_done(&state, "vm", "install", "second"));
+        assert!(!is_done(&state, "vm", "install", "first"));
+        assert_eq!(
+            fs::read_dir(state.provisioned_dir("vm")).unwrap().count(),
+            1
+        );
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn windows_marker_writer_preserves_the_original_fixture() {
+        let (_dir, state) = temp_state("marker-refusal");
+        seed_marker(&state, 1, "install", "first");
+        let marker = marker_path(&state, "vm", 1, "install");
+        let before = fs::read(&marker).unwrap();
+        let error = write_marker(&state, "vm", 1, "install", "second").unwrap_err();
+        assert_eq!(
+            error
+                .root_cause()
+                .downcast_ref::<std::io::Error>()
+                .unwrap()
+                .kind(),
+            std::io::ErrorKind::Unsupported
+        );
+        assert_eq!(fs::read(marker).unwrap(), before);
+        assert_eq!(
+            fs::read_dir(state.provisioned_dir("vm")).unwrap().count(),
+            1
+        );
+    }
+
+    #[test]
+    fn unsupported_recording_refuses_even_matching_markers_before_read_or_execute() {
+        let (dir, state) = temp_state("no-recording");
+        let path = dir.join("install.sh");
+        let script = b"synthetic fixture; never evaluated";
+        fs::write(&path, script).unwrap();
+        let step = Step {
+            index: 1,
+            slug: "install".into(),
+            source: path.to_str().unwrap().into(),
+        };
+        seed_marker(&state, 1, "install", &content_sha256(script));
+        let marker = marker_path(&state, "vm", 1, "install");
+        let before = fs::read(&marker).unwrap();
+        let never = |_: Vec<u8>, _: String| -> Result<bool> {
+            panic!("provider/IP/SSH must not be reached")
+        };
+        let absent = Step {
+            source: dir.join("absent.sh").to_str().unwrap().into(),
+            ..step.clone()
+        };
+        for (candidate, force) in [(&step, false), (&step, true), (&absent, false)] {
+            let error =
+                run_step_if_recordable(&state, "vm", candidate, force, false, never).unwrap_err();
+            assert_recording_unsupported(error);
+        }
+        assert_eq!(fs::read(path).unwrap(), script);
+        assert_eq!(fs::read(marker).unwrap(), before);
+        assert_eq!(
+            fs::read_dir(state.provisioned_dir("vm")).unwrap().count(),
+            1
+        );
+        assert!(!state.log_dir().exists());
+    }
+
+    fn assert_recording_unsupported(error: anyhow::Error) {
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::Unsupported
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("private logs and atomic markers")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn supported_recording_still_skips_an_identical_completed_step() {
+        let (dir, state) = temp_state("verified-skip");
+        let path = dir.join("install.sh");
+        let script = b"synthetic fixture; never evaluated";
+        fs::write(&path, script).unwrap();
+        let step = Step {
+            index: 1,
+            slug: "install".into(),
+            source: path.to_str().unwrap().into(),
+        };
+        write_marker(&state, "vm", 1, "install", &content_sha256(script)).unwrap();
+        let never = |_: Vec<u8>, _: String| -> Result<bool> {
+            panic!("a previously completed step must not execute again")
+        };
+        assert!(!run_step_if_recordable(&state, "vm", &step, false, true, never).unwrap());
+        assert!(!state.log_dir().exists());
+    }
+
     #[test]
     fn build_steps_requires_existing_scripts_and_numbers_them() {
-        let base = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        let dir =
-            crate::testutil::TempDir::new(&Path::new(&base).join("Dev"), "vmcrate-prov-build");
+        let (dir, _state) = temp_state("build");
         let a = dir.join("01-install.sh");
         fs::write(&a, "echo a").unwrap();
         let steps = build_steps(&[a.to_string_lossy().to_string()]).unwrap();
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0].index, 1);
         assert_eq!(steps[0].slug, "01-install");
-        assert!(build_steps(&["/no/such/script-xyz".to_string()]).is_err());
+        assert!(build_steps(&[dir.join("absent.sh").to_str().unwrap().to_string()]).is_err());
         assert!(build_steps(&[]).unwrap().is_empty());
     }
 
@@ -387,27 +530,14 @@ mod tests {
 
 #[cfg(test)]
 mod seq_tests {
+    use super::tests::{seed_marker, temp_state};
     use super::*;
-    use std::path::Path;
 
     #[test]
     fn new_markers_continue_the_global_sequence_and_reuse_slug_numbers() {
-        // never std::env::temp_dir(): macOS canonicalizes it into a system zone
-        let base = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        let dir = crate::testutil::TempDir::new(&Path::new(&base).join("Dev"), "vmcrate-prov-seq");
-        let state = State::new(dir.path());
-        crate::fsx::write_atomic(
-            &marker_path(&state, "vm", 1, "deps"),
-            &marker_content("hash-1"),
-            0o600,
-        )
-        .unwrap();
-        crate::fsx::write_atomic(
-            &marker_path(&state, "vm", 2, "tools"),
-            &marker_content("hash-2"),
-            0o600,
-        )
-        .unwrap();
+        let (_dir, state) = temp_state("seq");
+        seed_marker(&state, 1, "deps", "hash-1");
+        seed_marker(&state, 2, "tools", "hash-2");
         assert_eq!(max_seq(&state, "vm"), 2);
         // a re-run of an old slug finds its own marker number, not the max
         assert_eq!(find_marker(&state, "vm", "deps").unwrap().0, 1);
@@ -418,30 +548,16 @@ mod seq_tests {
 
 #[cfg(test)]
 mod marker_tests {
+    use super::tests::{seed_marker, temp_state};
     use super::*;
-    use std::path::Path;
 
     #[test]
     fn find_marker_prefers_the_highest_sequence_for_a_slug() {
-        // never std::env::temp_dir(): macOS canonicalizes it into a system zone
-        let base = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        let dir =
-            crate::testutil::TempDir::new(&Path::new(&base).join("Dev"), "vmcrate-prov-multi");
-        let state = State::new(dir.path());
+        let (_dir, state) = temp_state("multi");
         let hash_a = content_sha256(b"old");
         let hash_b = content_sha256(b"new");
-        crate::fsx::write_atomic(
-            &marker_path(&state, "vm", 1, "deps"),
-            &marker_content(&hash_a),
-            0o600,
-        )
-        .unwrap();
-        crate::fsx::write_atomic(
-            &marker_path(&state, "vm", 3, "deps"),
-            &marker_content(&hash_b),
-            0o600,
-        )
-        .unwrap();
+        seed_marker(&state, 1, "deps", &hash_a);
+        seed_marker(&state, 3, "deps", &hash_b);
         // the highest sequence wins and its content decides idempotency
         let (seq, path) = find_marker(&state, "vm", "deps").unwrap();
         assert_eq!(seq, 3, "{path:?}");

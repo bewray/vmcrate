@@ -23,6 +23,12 @@ fn run() -> i32 {
 }
 
 fn execute_command(cmd: cli::Cmd, verbose: u8, quiet: bool) -> anyhow::Result<i32> {
+    if matches!(
+        &cmd,
+        cli::Cmd::Run { plan: false, .. } | cli::Cmd::Runs { .. }
+    ) {
+        commands::run::require_private_run_storage()?;
+    }
     let cmd = match cmd {
         cli::Cmd::State {
             action: cli::StateAction::Prepare { state_root },
@@ -184,5 +190,31 @@ mod tests {
             state_root: Some("explicit".into()),
         };
         assert_eq!(execute_command(command, 0, false).unwrap(), 2);
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn persisted_run_dispatch_refuses_before_context_startup() {
+        for args in [
+            vec!["vmcrate", "runs", "list"],
+            vec!["vmcrate", "runs", "delete", "demo", "--force"],
+            vec![
+                "vmcrate",
+                "run",
+                "--agent",
+                "codex",
+                "--workspace",
+                "fixture",
+                "--name",
+                "demo",
+            ],
+        ] {
+            let command = Cli::try_parse_from(args).unwrap();
+            let error = super::execute_command(command.cmd, 0, true).unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                std::io::ErrorKind::Unsupported
+            );
+        }
     }
 }

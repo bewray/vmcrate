@@ -999,6 +999,19 @@ fn same_run_configuration(left: &RunIdentity, right: &RunIdentity) -> bool {
     left == right
 }
 
+/// Refuse persisted run operations on a host without proven private
+/// state storage. In-memory planning and decoding do not grant that access.
+pub fn require_private_run_storage() -> Result<()> {
+    if !cfg!(unix) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "persisted agent runs are unsupported without private host state storage",
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// Persist a prepared run identity after workspace snapshot validation and
 /// before VM mutation. The orchestration stage owns the later phase updates.
 pub fn save_prepared_identity(state: &crate::state::State, identity: &RunIdentity) -> Result<()> {
@@ -1015,6 +1028,7 @@ pub fn save_run_record(
     phase: RunPhase,
     create_only: bool,
 ) -> Result<()> {
+    require_private_run_storage()?;
     crate::security::check_vm_name(&identity.name)?;
     ensure_state_root(state_dir)?;
     let root = state_dir.join("agent-runs");
@@ -1033,8 +1047,7 @@ pub fn save_run_record(
         Err(error) => return Err(error.into()),
         _ => {}
     }
-    let document = identity_document(identity, phase);
-    crate::fsx::write_atomic(&path, &toml::to_string(&document)?, 0o600)
+    crate::fsx::write_atomic(&path, &encode_run_record(identity, phase)?, 0o600)
 }
 
 /// Read and validate only a private vmcrate-owned record. Invalid or unsafe
@@ -1059,6 +1072,7 @@ pub fn run_record_path(state_dir: &Path, name: &str) -> Result<PathBuf> {
 ///
 /// Unsafe paths, unsupported schemas, and malformed provenance return errors.
 pub fn load_run_record(state_dir: &Path, name: &str) -> Result<Option<RunRecord>> {
+    require_private_run_storage()?;
     crate::security::check_vm_name(name)?;
     match fs::symlink_metadata(state_dir) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1101,7 +1115,19 @@ pub fn load_run_record(state_dir: &Path, name: &str) -> Result<Option<RunRecord>
     };
     check_private_mode(&metadata.permissions(), "run record", false)?;
     let source = fs::read_to_string(&path)?;
-    let value: toml::Value = toml::from_str(&source).context("invalid run identity record")?;
+    decode_run_record(&source, name).map(Some)
+}
+
+fn encode_run_record(identity: &RunIdentity, phase: RunPhase) -> Result<String> {
+    Ok(toml::to_string(&identity_document(identity, phase))?)
+}
+
+fn decode_run_record(source: &str, name: &str) -> Result<RunRecord> {
+    crate::security::check_vm_name(name)?;
+    if source.len() > 16 * 1024 {
+        bail!("run record is too large");
+    }
+    let value: toml::Value = toml::from_str(source).context("invalid run identity record")?;
     if value.get("schema").and_then(toml::Value::as_integer) != Some(2) {
         bail!("unsupported agent run record schema");
     }
@@ -1181,10 +1207,10 @@ pub fn load_run_record(state_dir: &Path, name: &str) -> Result<Option<RunRecord>
     if parsed.run_id.len() != 32 || !parsed.run_id.bytes().all(|b| b.is_ascii_hexdigit()) {
         bail!("run record has an invalid run identifier");
     }
-    Ok(Some(RunRecord {
+    Ok(RunRecord {
         phase,
         identity: parsed,
-    }))
+    })
 }
 
 fn ensure_state_root(path: &Path) -> Result<()> {
@@ -1405,9 +1431,8 @@ fn create_private_dir(path: &Path) -> Result<()> {
 }
 
 #[cfg(not(unix))]
-fn create_private_dir(path: &Path) -> Result<()> {
-    fs::create_dir(path)?;
-    Ok(())
+fn create_private_dir(_path: &Path) -> Result<()> {
+    require_private_run_storage()
 }
 
 #[cfg(unix)]
@@ -1429,12 +1454,13 @@ fn check_private_mode(
     _label: &str,
     _directory: bool,
 ) -> Result<()> {
-    Ok(())
+    require_private_run_storage()
 }
 
 /// Create an owned isolated VM, stage its private workspace and profile, then
 /// wait for the runtime to verify both broker and Codex session readiness.
 pub fn run(ctx: &Ctx, options: RunOpts) -> Result<i32> {
+    require_private_run_storage()?;
     let mut plan = plan(ctx, &options)?;
     if !options.reuse {
         plan.identity.run_id = random_run_id()?;
@@ -2036,9 +2062,12 @@ fn check_free_space(_path: &Path, _minimum_gib: u64) -> Result<()> {
 #[cfg(test)]
 mod identity_tests {
     use super::*;
+    #[cfg(unix)]
     use std::time::{SystemTime, UNIX_EPOCH};
+    #[cfg(unix)]
     static NEXT_TEMP_STATE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+    #[cfg(unix)]
     fn temp_state() -> (PathBuf, crate::state::State) {
         let root = std::env::temp_dir().join(format!(
             "vmcrate-run-identity-{}-{}-{}",
@@ -2049,7 +2078,7 @@ mod identity_tests {
                 .as_nanos(),
             NEXT_TEMP_STATE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
-        fs::create_dir_all(&root).unwrap();
+        fs::create_dir(&root).unwrap();
         let state = crate::state::State::new(root.join("state"));
         state.ensure().unwrap();
         (root, state)
@@ -2115,6 +2144,7 @@ mod identity_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn prepared_identity_roundtrips_under_private_state() {
         let (root, state) = temp_state();
         let expected = identity();
@@ -2143,7 +2173,6 @@ mod identity_tests {
 
     #[test]
     fn legacy_run_record_without_new_identity_fields_is_readable() {
-        let (root, state) = temp_state();
         let expected = identity();
         let mut document = identity_document(&expected, RunPhase::Prepared);
         document
@@ -2158,24 +2187,39 @@ mod identity_tests {
             .as_table_mut()
             .unwrap()
             .remove("workspace_fingerprint");
-        let dir = runs_root(&state).join("agent-run");
-        fs::create_dir_all(&dir).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(runs_root(&state), fs::Permissions::from_mode(0o700)).unwrap();
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        fs::write(dir.join("run.toml"), toml::to_string(&document).unwrap()).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(dir.join("run.toml"), fs::Permissions::from_mode(0o600)).unwrap();
-        }
-        let loaded = load_run_record(&state.dir, "agent-run").unwrap().unwrap();
+        let loaded = decode_run_record(&toml::to_string(&document).unwrap(), "agent-run").unwrap();
         assert_eq!(loaded.identity.policy_hash, "");
         assert_eq!(loaded.identity.workspace_fingerprint, "");
-        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn run_record_codec_rejects_schema_scope_and_size_mismatches() {
+        let expected = identity();
+        let data = encode_run_record(&expected, RunPhase::Stopped).unwrap();
+        assert_eq!(
+            decode_run_record(&data, "agent-run").unwrap().identity,
+            expected
+        );
+        assert!(
+            decode_run_record(&data, "other-run")
+                .unwrap_err()
+                .to_string()
+                .contains("name does not match")
+        );
+        let mut document = identity_document(&expected, RunPhase::Prepared);
+        document["schema"] = 99.into();
+        assert_eq!(
+            decode_run_record(&toml::to_string(&document).unwrap(), "agent-run")
+                .unwrap_err()
+                .to_string(),
+            "unsupported agent run record schema"
+        );
+        assert_eq!(
+            decode_run_record(&"x".repeat(16 * 1024 + 1), "agent-run")
+                .unwrap_err()
+                .to_string(),
+            "run record is too large"
+        );
     }
 
     #[test]
@@ -2272,22 +2316,13 @@ mod identity_tests {
 
     #[test]
     fn legacy_record_without_skills_loads_empty_skill_list() {
-        let (root, state) = temp_state();
-        let identity = identity();
-        save_prepared_identity(&state, &identity).unwrap();
-        let path = state.dir.join("agent-runs/agent-run/run.toml");
-        let source = fs::read_to_string(&path).unwrap();
-        let mut value: toml::Value = toml::from_str(&source).unwrap();
-        value["identity"].as_table_mut().unwrap().remove("skills");
-        fs::write(&path, toml::to_string(&value).unwrap()).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        }
-        let loaded = load_run_record(&state.dir, "agent-run").unwrap().unwrap();
+        let mut document = identity_document(&identity(), RunPhase::Prepared);
+        document["identity"]
+            .as_table_mut()
+            .unwrap()
+            .remove("skills");
+        let loaded = decode_run_record(&toml::to_string(&document).unwrap(), "agent-run").unwrap();
         assert!(loaded.identity.skills.is_empty());
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -2386,10 +2421,11 @@ mod identity_tests {
 
     #[test]
     fn run_identity_compares_workspace_profile_and_trust_policy() {
-        let (root, state) = temp_state();
         let expected = identity();
-        save_prepared_identity(&state, &expected).unwrap();
-        let loaded = load_identity(&state, "agent-run").unwrap().unwrap().1;
+        let data = encode_run_record(&expected, RunPhase::Prepared).unwrap();
+        let loaded = decode_run_record(&data, "agent-run").unwrap();
+        assert_eq!(loaded.phase, RunPhase::Prepared);
+        let loaded = loaded.identity;
         assert_eq!(loaded, expected);
         let mut changed = loaded.clone();
         changed.run_id = "fedcba9876543210fedcba9876543210".into();
@@ -2401,7 +2437,6 @@ mod identity_tests {
         changed.policy_profile_id = "host-mediated-v1".into();
         changed.trust_mode = "safe".into();
         assert_ne!(changed, expected);
-        let _ = fs::remove_dir_all(root);
     }
 
     #[cfg(unix)]

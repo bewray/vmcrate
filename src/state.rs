@@ -331,25 +331,11 @@ impl State {
             .unwrap_or(0)
     }
 
-    /// Replaces the entry for this host (flags updated in place), or appends
-    /// a new line when the host is not present yet.
+    /// Remove any old entry for this host and append one replacement.
     pub fn add_mount_entry(&self, name: &str, host: &str, alias: &str, flags: &str) -> Result<()> {
         let f = self.mounts_file(name);
         let existing = fs::read_to_string(&f).unwrap_or_default();
-        let prefix = format!("{host}\t");
-        let mut lines: Vec<String> = existing
-            .lines()
-            .filter(|l| !l.starts_with(&prefix))
-            .map(str::to_string)
-            .collect();
-        let mut line = format!("{host}\t{alias}");
-        if !flags.is_empty() {
-            line.push('\t');
-            line.push_str(flags);
-        }
-        lines.push(line);
-        crate::fsx::write_atomic(&f, &join_lines(&lines), 0o600)?;
-        Ok(())
+        crate::fsx::write_atomic(&f, &upsert_mount_line(&existing, host, alias, flags), 0o600)
     }
 
     /// Removes the entry for this host, or by alias (the host path may have
@@ -398,6 +384,23 @@ impl State {
     }
 }
 
+/// Mount-record update policy only; writing the result stays behind fsx.
+fn upsert_mount_line(existing: &str, host: &str, alias: &str, flags: &str) -> String {
+    let prefix = format!("{host}\t");
+    let mut lines: Vec<String> = existing
+        .lines()
+        .filter(|line| !line.starts_with(&prefix))
+        .map(str::to_string)
+        .collect();
+    let mut line = format!("{host}\t{alias}");
+    if !flags.is_empty() {
+        line.push('\t');
+        line.push_str(flags);
+    }
+    lines.push(line);
+    join_lines(&lines)
+}
+
 fn join_lines(lines: &[String]) -> String {
     let mut out = lines.join("\n");
     if !out.is_empty() {
@@ -433,11 +436,12 @@ mod tests {
 
     #[test]
     fn add_replaces_same_host() {
-        let dir = tmpdir("mounts");
+        let dir = crate::testutil::TempDir::new_exclusive(&std::env::temp_dir(), "mount-policy");
         let st = State::new(dir.path());
-        st.add_mount_entry("vm", "/h/one", "first", "ro").unwrap();
-        st.add_mount_entry("vm", "/h/two", "second", "").unwrap();
-        st.add_mount_entry("vm", "/h/one", "renamed", "").unwrap(); // replaces the host line
+        let first = upsert_mount_line("", "/h/one", "first", "ro");
+        let second = upsert_mount_line(&first, "/h/two", "second", "");
+        let replacement = upsert_mount_line(&second, "/h/one", "renamed", "");
+        fs::write(st.mounts_file("vm"), replacement).unwrap();
         let mounts = st.read_mounts("vm");
         assert_eq!(mounts.len(), 2);
         assert_eq!(
@@ -457,9 +461,64 @@ mod tests {
             }
         );
         assert_eq!(st.mounts_count("vm"), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mount_entry_writes_and_removes_with_unix_atomic_storage() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::testutil::TempDir::new_exclusive(&std::env::temp_dir(), "mount-write");
+        let st = State::new(dir.path());
+        st.add_mount_entry("vm", "/h/one", "first", "ro").unwrap();
+        st.add_mount_entry("vm", "/h/two", "second", "").unwrap();
+        st.add_mount_entry("vm", "/h/one", "renamed", "").unwrap();
+        assert_eq!(
+            fs::read_to_string(st.mounts_file("vm")).unwrap(),
+            "/h/two\tsecond\n/h/one\trenamed\n"
+        );
+        assert_eq!(
+            fs::metadata(st.mounts_file("vm"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
         assert!(!st.remove_mount_entry("vm", "/h/none").unwrap());
         assert!(st.remove_mount_entry("vm", "/h/one").unwrap());
         assert_eq!(st.read_mounts("vm").len(), 1);
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn unsupported_state_writes_leave_seeded_mounts_and_conf_unchanged() {
+        let dir = crate::testutil::TempDir::new_exclusive(&std::env::temp_dir(), "state-refusal");
+        let st = State::new(dir.path());
+        let mounts = st.mounts_file("vm");
+        let conf = st.conf_file("vm");
+        let old_mounts = b"/h/one\tfirst\tro\n";
+        let old_conf = b"BASE_IMAGE=fixture\n";
+        fs::write(&mounts, old_mounts).unwrap();
+        fs::write(&conf, old_conf).unwrap();
+        let changes = BTreeMap::from([("BASE_IMAGE".into(), "other-fixture".into())]);
+        for error in [
+            st.add_mount_entry("vm", "/h/one", "renamed", "")
+                .unwrap_err(),
+            st.write_conf("vm", &changes).unwrap_err(),
+        ] {
+            assert_eq!(
+                error
+                    .root_cause()
+                    .downcast_ref::<std::io::Error>()
+                    .unwrap()
+                    .kind(),
+                std::io::ErrorKind::Unsupported
+            );
+        }
+        assert_eq!(fs::read(mounts).unwrap(), old_mounts);
+        assert_eq!(fs::read(conf).unwrap(), old_conf);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]
@@ -488,15 +547,12 @@ mod tests {
 
     #[test]
     fn image_dependents_lists_clones_of_an_image() {
-        let dir = tmpdir("dependents");
+        let dir = crate::testutil::TempDir::new_exclusive(&std::env::temp_dir(), "dependents");
         let st = State::new(dir.path());
-        let mut kv = BTreeMap::new();
-        kv.insert("BASE_IMAGE".to_string(), "base-img".to_string());
-        st.write_conf("clone-b", &kv).unwrap();
-        st.write_conf("clone-a", &kv).unwrap();
-        let mut other = BTreeMap::new();
-        other.insert("BASE_IMAGE".to_string(), "other".to_string());
-        st.write_conf("unrelated", &other).unwrap();
+        fs::write(st.conf_file("clone-b"), "BASE_IMAGE=base-img\n").unwrap();
+        fs::write(st.conf_file("clone-a"), "BASE_IMAGE=base-img\n").unwrap();
+        fs::write(st.conf_file("unrelated"), "BASE_IMAGE=base-img-other\n").unwrap();
+        fs::write(dir.join("ignore.txt"), "BASE_IMAGE=base-img\n").unwrap();
         // sorted, and only exact BASE_IMAGE matches count
         assert_eq!(st.image_dependents("base-img"), vec!["clone-a", "clone-b"]);
         assert!(st.image_dependents("nope").is_empty());

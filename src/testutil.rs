@@ -23,6 +23,25 @@ impl TempDir {
         Self(path)
     }
 
+    /// Exclusively create a fixture root; never adopt an existing entry.
+    /// Portable test data is synthetic, not a production private writer.
+    pub fn new_exclusive(root: &Path, tag: &str) -> Self {
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let path = root.join(format!("{tag}-{}-{n}", std::process::id()));
+        let builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        let builder = {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut builder = builder;
+            builder.mode(0o700);
+            builder
+        };
+        builder
+            .create(&path)
+            .expect("create exclusive test temp dir");
+        Self(path)
+    }
+
     pub fn path(&self) -> &Path {
         &self.0
     }
