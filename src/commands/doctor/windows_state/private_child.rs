@@ -449,6 +449,9 @@ fn private_child_names_reject_aliases_before_io() {
 #[test]
 fn native_private_child_creation_is_exclusive_and_never_adopts_unknown_evidence()
 -> Result<(), Box<dyn std::error::Error>> {
+    if private_append::process_fixture::is_child() {
+        return private_append::process_fixture::run_child().map_err(Into::into);
+    }
     // Opt in through the existing disposable Windows diagnostics runner
     // namespace. No app state, user paths, recursion or automatic cleanup.
     let scratch =
@@ -494,6 +497,7 @@ fn native_private_child_creation_is_exclusive_and_never_adopts_unknown_evidence(
         &first.child.directory.identity,
         &first,
     )?;
+    private_append::process_fixture::verify_parent(&fixture_path, &first)?;
 
     let child_name = ChildName::parse("created-child")?;
     let child = parent.create_child(&child_name)?;

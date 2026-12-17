@@ -13,6 +13,8 @@ use windows_sys::Win32::System::IO::OVERLAPPED;
 
 #[path = "private_append_flow.rs"]
 mod flow;
+#[path = "private_append_process_fixture.rs"]
+pub(super) mod process_fixture;
 use flow::{
     AppendError, AppendIo, AppendStage, CompleteLine, LogLeaf, MAX_LOG_BYTES, append_locked,
 };
@@ -109,6 +111,15 @@ impl AppendIo for LockedLogIo<'_, '_, '_> {
 
 impl PrivateLogs<'_, '_> {
     fn append(&self, leaf: LogLeaf, bytes: &[u8]) -> Result<DirectoryIdentity, AppendError> {
+        self.append_with_fixture_proof(leaf, bytes, |_, _| Ok(()))
+    }
+
+    fn append_with_fixture_proof(
+        &self,
+        leaf: LogLeaf,
+        bytes: &[u8],
+        fixture_proof: impl FnOnce(&mut LockedLogIo<'_, '_, '_>, u64) -> io::Result<()>,
+    ) -> Result<DirectoryIdentity, AppendError> {
         let refused = |stage, error: io::Error| AppendError::refused_io(leaf, stage, &error);
         let line = CompleteLine::check(leaf, bytes)?;
         let user =
@@ -139,6 +150,8 @@ impl PrivateLogs<'_, '_> {
             user: &user,
             identity: &identity,
         };
+        fixture_proof(&mut io, before)
+            .map_err(|error| refused(AppendStage::VerifyLockedFile, error))?;
         append_locked(leaf, &mut io, before, line)?;
         Ok(identity)
     }
