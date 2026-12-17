@@ -1,10 +1,9 @@
-//! A read-only Windows directory-root snapshot. No auth for later state I/O,
-//! no re-open by path, and no statement about descendants or future changes.
+//! Held Windows directory metadata proof and experimental explicit logs-only preparation.
+//! No authorization for default state I/O or future path reopens.
 
-use super::StateRootSnapshot;
+use super::{StatePreparation, StateRootSnapshot};
 
-// Not routed into state startup or doctor until native creation evidence.
-#[cfg(test)]
+// Not routed into normal state startup. Only explicit preparation uses writes.
 mod private_child;
 use std::fs::File;
 use std::io;
@@ -754,6 +753,10 @@ impl VerifiedPrivateDirectory {
             StateRootSnapshot::Unavailable
         }
     }
+}
+
+pub(super) fn prepare_logs(path: &Path) -> StatePreparation {
+    private_child::prepare_logs(path)
 }
 
 pub(super) fn inspect(path: &Path) -> StateRootSnapshot {

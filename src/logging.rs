@@ -153,7 +153,7 @@ mod windows {
     const UNSUPPORTED: &str =
         "private log files (POSIX modes + O_NOFOLLOW) are not supported on Windows hosts yet";
 
-    fn unsupported() -> io::Error {
+    pub(super) fn unsupported() -> io::Error {
         io::Error::new(io::ErrorKind::Unsupported, UNSUPPORTED)
     }
 
@@ -168,6 +168,7 @@ mod windows {
     }
 
     /// Fail closed: no `O_NOFOLLOW`-equivalent append open yet.
+    #[cfg(test)]
     pub(super) fn open_append_nofollow(_path: &Path, _mode: u32) -> io::Result<fs::File> {
         Err(unsupported())
     }
@@ -240,6 +241,7 @@ static EVENTS_PATH: OnceLock<PathBuf> = OnceLock::new();
 /// Install the event/audit paths without installing a tracing subscriber.
 /// The hidden runtime worker deliberately skips CLI logging initialization,
 /// but its guest and egress events must still reach the shared log.
+#[cfg(unix)]
 pub fn init_paths(state_dir: &Path) {
     let log_dir = state_dir.join("logs");
     if fs::create_dir_all(&log_dir).is_err() {
@@ -247,6 +249,12 @@ pub fn init_paths(state_dir: &Path) {
     }
     let _ = AUDIT_PATH.set(log_dir.join("audit.log"));
     let _ = EVENTS_PATH.set(log_dir.join("events.jsonl"));
+}
+
+/// Refuse unsupported private log paths before creating or registering them.
+#[cfg(not(unix))]
+pub fn init_paths(_state_dir: &Path) -> std::io::Result<()> {
+    Err(windows::unsupported())
 }
 
 /// The default event format, but every formatted line passes through the
@@ -285,6 +293,7 @@ pub fn init(verbose: u8, quiet: bool, state_dir: &Path) -> Result<()> {
     prune_logs(&log_dir, LOG_RETENTION_DAYS)?;
 
     // The audit trail matters more than the debug stream: enable it first.
+    #[cfg(unix)]
     init_paths(state_dir);
 
     let stderr_filter = match std::env::var("RUST_LOG") {
@@ -356,12 +365,15 @@ pub fn event(kind: &str, subject: &str, fields: &[(&str, &str)]) {
 }
 
 /// The pure worker behind `event` — testable against a temp file.
+#[cfg(unix)]
 const EVENTS_MAX_BYTES: u64 = 8 * 1024 * 1024;
+#[cfg(unix)]
 static EVENTS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Append one redacted event as a JSON line at `path`.
 ///
 /// The record includes a timestamp, event kind, subject, and supplied fields.
+#[cfg(unix)]
 pub fn append_event_line(
     path: &Path,
     kind: &str,
@@ -396,6 +408,17 @@ pub fn append_event_line(
     payload.push(b'\n');
     file.write_all(&payload)?;
     Ok(())
+}
+
+/// Refuse unsupported private event logs before inspecting or mutating paths.
+#[cfg(not(unix))]
+pub fn append_event_line(
+    _path: &Path,
+    _kind: &str,
+    _subject: &str,
+    _fields: &[(&str, &str)],
+) -> Result<()> {
+    Err(windows::unsupported().into())
 }
 
 /// Read at most `max_bytes` from the end of a log, dropping a partial first
@@ -541,6 +564,53 @@ mod tests {
             0o600,
             "event files must be private"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unsupported_private_log_operations_leave_paths_untouched() -> Result<()> {
+        // Only a freshly and exclusively created disposable directory with
+        // small ordinary sentinels. Do not exercise retention/rotation.
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "vmcrate-unsupported-log-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&root)?;
+        let state = root.join("missing-state");
+        let prior_audit = AUDIT_PATH.get().cloned();
+        let prior_events = EVENTS_PATH.get().cloned();
+        assert_eq!(
+            init_paths(&state).unwrap_err().kind(),
+            std::io::ErrorKind::Unsupported
+        );
+        assert!(!state.try_exists()?);
+        assert_eq!(AUDIT_PATH.get(), prior_audit.as_ref());
+        assert_eq!(EVENTS_PATH.get(), prior_events.as_ref());
+
+        let event = root.join("events.jsonl");
+        let retained = event.with_extension("jsonl.1");
+        let missing = root.join("missing.jsonl");
+        fs::write(&event, b"current fixture")?;
+        fs::write(&retained, b"retained fixture")?;
+        for path in [&event, &missing] {
+            let error = append_event_line(path, "fixture", "example", &[]).unwrap_err();
+            assert_eq!(
+                error
+                    .downcast_ref::<std::io::Error>()
+                    .map(std::io::Error::kind),
+                Some(std::io::ErrorKind::Unsupported)
+            );
+        }
+        assert_eq!(fs::read(&event)?, b"current fixture");
+        assert_eq!(fs::read(&retained)?, b"retained fixture");
+        assert!(!missing.try_exists()?);
+        fs::remove_file(event)?;
+        fs::remove_file(retained)?;
+        fs::remove_dir(root)?;
+        Ok(())
     }
 
     #[test]

@@ -339,6 +339,12 @@ pub enum Cmd {
         /// Target VM, run, or resource name, depending on the command.
         name: String,
     },
+    /// Experimental explicit Windows state-root operations
+    State {
+        /// State operation (does not initialize the application's state).
+        #[command(subcommand)]
+        action: StateAction,
+    },
     /// inspect a VM or inspect metadata of an explicit Windows state root
     Doctor {
         /// VM name to inspect
@@ -438,6 +444,17 @@ pub enum Cmd {
         /// next to the recipe; run: steps stay guest-side)
         #[arg(long)]
         env_file: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+/// Experimental explicit state-root actions.
+pub enum StateAction {
+    /// Verify an existing private root and open or create only its logs leaf
+    Prepare {
+        /// Existing private Windows directory (an absolute DOS path; no default).
+        #[arg(long, value_name = "PATH")]
+        state_root: std::path::PathBuf,
     },
 }
 

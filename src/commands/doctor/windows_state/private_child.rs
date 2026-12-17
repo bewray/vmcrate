@@ -1,8 +1,8 @@
-//! Native qualification of a deliberately unrouted private child primitive.
-//! Do not enable state startup through this module.
+//! Explicit verified logs-only child preparation. No ordinary state startup.
 
 use super::*;
 
+#[cfg(test)]
 #[path = "private_file.rs"]
 mod private_file;
 use std::ffi::c_void;
@@ -177,6 +177,26 @@ fn open_or_create<T>(
     match open().map_err(CreateRefusal::BeforeRequest)? {
         Some(verified) => Ok((verified, LogOrigin::Existing)),
         None => create().map(|directory| (directory, LogOrigin::Created)),
+    }
+}
+
+pub(super) fn prepare_logs(path: &Path) -> StatePreparation {
+    let Ok(parent) = PrivateParentForCreate::open(path) else {
+        return StatePreparation::Refused;
+    };
+    match parent.open_or_create_logs() {
+        Ok(prepared) => {
+            // Keep the checked child borrowed from the held root throughout
+            // this result. Do not hand either handle to a caller.
+            let _held_directory = &prepared.child.directory;
+            match prepared.origin {
+                LogOrigin::Existing => StatePreparation::Existing,
+                LogOrigin::Created => StatePreparation::Created,
+            }
+        }
+        Err(CreateRefusal::BeforeRequest(_)) => StatePreparation::Refused,
+        Err(CreateRefusal::AlreadyExists) => StatePreparation::Collision,
+        Err(CreateRefusal::UnverifiedAfterRequest(_)) => StatePreparation::Unverified,
     }
 }
 

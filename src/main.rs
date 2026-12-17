@@ -24,6 +24,9 @@ fn run() -> i32 {
 
 fn execute_command(cmd: cli::Cmd, verbose: u8, quiet: bool) -> anyhow::Result<i32> {
     let cmd = match cmd {
+        cli::Cmd::State {
+            action: cli::StateAction::Prepare { state_root },
+        } => return Ok(commands::doctor::prepare_explicit_state_root(&state_root)),
         cli::Cmd::Doctor {
             name: None,
             state_root: Some(path),
@@ -130,6 +133,27 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn state_prepare_requires_explicit_scope() {
+        assert!(Cli::try_parse_from(["vmcrate", "state"]).is_err());
+        assert!(Cli::try_parse_from(["vmcrate", "state", "prepare"]).is_err());
+        assert!(
+            Cli::try_parse_from(["vmcrate", "state", "prepare", "--state-root", "explicit"])
+                .is_ok()
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn state_prepare_returns_unsupported_without_startup() {
+        let command = Cmd::State {
+            action: vmcrate::cli::StateAction::Prepare {
+                state_root: "explicit".into(),
+            },
+        };
+        assert_eq!(execute_command(command, 0, false).unwrap(), 2);
     }
 
     #[cfg(not(windows))]

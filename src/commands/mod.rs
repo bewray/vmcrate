@@ -507,6 +507,7 @@ fn dispatch_unlocked(ctx: &Ctx, cmd: Cmd) -> Result<i32> {
             json,
         } => events::run(ctx, vm, kind, grep, since, limit, json),
         Cmd::Info { name } => info::run(ctx, &name),
+        Cmd::State { .. } => anyhow::bail!("explicit state preparation must bypass state startup"),
         Cmd::Doctor {
             name: Some(name),
             state_root: None,

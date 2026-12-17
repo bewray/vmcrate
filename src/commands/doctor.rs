@@ -55,6 +55,38 @@ pub fn print_state_root(path: &std::path::Path) -> i32 {
     code
 }
 
+#[cfg(windows)]
+enum StatePreparation {
+    Existing,
+    Created,
+    Refused,
+    Collision,
+    Unverified,
+}
+
+/// Experimental opt-in: prepare only the fixed logs leaf below a verified
+/// existing Windows root, without initializing config, Ctx or logging.
+pub fn prepare_explicit_state_root(path: &std::path::Path) -> i32 {
+    #[cfg(windows)]
+    let (status, code) = match windows_state::prepare_logs(path) {
+        StatePreparation::Existing => ("existing_private", 0),
+        StatePreparation::Created => ("created_private", 0),
+        StatePreparation::Refused => ("refused", 1),
+        StatePreparation::Collision => ("collision_no_retry", 1),
+        StatePreparation::Unverified => ("unverified_preserved", 1),
+    };
+    #[cfg(not(windows))]
+    let (status, code) = {
+        let _ = path;
+        ("unsupported", 2)
+    };
+    println!("state_prepare_logs: {status}");
+    println!(
+        "scope: explicit existing root and logs only; no application state or durability claim"
+    );
+    code
+}
+
 /// Print bounded host and VM health observations without changing state.
 pub fn run(ctx: &Ctx, raw_name: &str) -> Result<i32> {
     let name = ctx.normalize_name(raw_name)?;

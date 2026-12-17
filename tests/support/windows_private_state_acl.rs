@@ -14,7 +14,7 @@ use std::io::{self, Read, Write};
 use std::mem::offset_of;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
@@ -395,6 +395,44 @@ fn private_empty_state_root_proves_process_owner_and_exact_protected_dacl()
         );
         assert!(!forbidden_startup.exists(), "doctor must not create state");
     }
+    let prepare = |path: &Path, code: i32, status: &str| -> io::Result<()> {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_vmcrate"))
+            .args(["state", "prepare", "--state-root"])
+            .arg(path)
+            .env("VMCRATE_STATE_DIR", &forbidden_startup)
+            .output()?;
+        assert_eq!(output.status.code(), Some(code));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let expected = format!("state_prepare_logs: {status}");
+        assert_eq!(stdout.lines().next(), Some(expected.as_str()));
+        assert!(
+            output.stderr.is_empty(),
+            "prepare must bypass normal startup"
+        );
+        assert!(!forbidden_startup.try_exists()?);
+        Ok(())
+    };
+    prepare(&shared.0, 1, "refused")?;
+    prepare(&forbidden_startup, 1, "refused")?;
+    prepare(&no_absolute_scope, 1, "refused")?;
+    assert!(!shared.0.join("logs").try_exists()?);
+    let logs = private.0.join("logs");
+    assert!(!logs.try_exists()?);
+    prepare(&private.0, 0, "created_private")?;
+    let first =
+        open_checked_directory_with_access(&logs, false, FILE_READ_ATTRIBUTES | READ_CONTROL)?;
+    assert_eq!(private_snapshot(&first, &user), Ok(()));
+    prepare(&private.0, 0, "existing_private")?;
+    let second =
+        open_checked_directory_with_access(&logs, false, FILE_READ_ATTRIBUTES | READ_CONTROL)?;
+    assert_eq!(first.identity, second.identity);
+    assert_eq!(private_snapshot(&second, &user), Ok(()));
+    assert_eq!(std::fs::read_dir(&logs)?.count(), 0);
+    drop(first);
+    drop(second);
+    // Only the known empty directory of this newly created fixture.
+    std::fs::remove_dir(&logs)?;
+
     let read_access = FILE_READ_ATTRIBUTES | READ_CONTROL;
     let private = open_checked_directory_with_access(&private.0, false, read_access)?;
     let shared = open_checked_directory_with_access(&shared.0, false, read_access)?;
