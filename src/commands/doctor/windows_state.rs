@@ -2,6 +2,10 @@
 //! no re-open by path, and no statement about descendants or future changes.
 
 use super::StateRootSnapshot;
+
+// Not routed into state startup or doctor until native creation evidence.
+#[cfg(test)]
+mod private_child;
 use std::fs::File;
 use std::io;
 use std::mem::offset_of;
@@ -108,7 +112,7 @@ enum DirectoryName<'a> {
     DirectVolumeRoot(&'a DirectVolumeDevice),
 }
 
-fn open_directory(target: DirectoryName<'_>, final_descriptor: bool) -> io::Result<HeldDirectory> {
+fn open_directory(target: DirectoryName<'_>, access: u32) -> io::Result<HeldDirectory> {
     let (root, mut wide, open_options) = match target {
         // A relative request has only this final component. Even if a
         // filesystem returns a handle for a reparse point, open the point
@@ -122,12 +126,6 @@ fn open_directory(target: DirectoryName<'_>, final_descriptor: bool) -> io::Resu
             (null_mut(), device.root_name(), FILE_DIRECTORY_FILE)
         }
     };
-    let access = FILE_READ_ATTRIBUTES
-        | if final_descriptor {
-            READ_CONTROL
-        } else {
-            FILE_TRAVERSE
-        };
     let bytes = (wide.len() * size_of::<u16>()) as u16;
     let name = UNICODE_STRING {
         Length: bytes,
@@ -151,7 +149,7 @@ fn open_directory(target: DirectoryName<'_>, final_descriptor: bool) -> io::Resu
     let status = unsafe {
         NtCreateFile(
             &mut opened,
-            access | SYNCHRONIZE,
+            access | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
             &attributes,
             &mut io_status,
             null(),
@@ -385,11 +383,19 @@ struct HeldWalk {
 
 impl HeldWalk {
     fn open(path: ExplicitDosPath) -> io::Result<Self> {
+        Self::open_with_leaf_access(path, READ_CONTROL)
+    }
+
+    fn open_with_leaf_access(path: ExplicitDosPath, leaf_access: u32) -> io::Result<Self> {
         let device = DirectVolumeDevice::for_dos_drive(path.drive)?;
         let mut nt_name = device.root_name();
         let root = open_directory(
             DirectoryName::DirectVolumeRoot(&device),
-            path.children.is_empty(),
+            if path.children.is_empty() {
+                leaf_access
+            } else {
+                FILE_TRAVERSE
+            },
         )?;
         require_local_fixed_disk(&root)?;
         let guid = held_name(&root, VOLUME_NAME_GUID)?;
@@ -414,7 +420,11 @@ impl HeldWalk {
                     parent,
                     name: component,
                 },
-                index + 1 == child_count,
+                if index + 1 == child_count {
+                    leaf_access
+                } else {
+                    FILE_TRAVERSE
+                },
             )?;
             if index != 0 {
                 nt_name.push(u16::from(b'\\'));
@@ -550,7 +560,7 @@ fn descriptor_offset(bytes: &[u8], offset: u32) -> Result<usize, SnapshotError> 
     Ok(offset)
 }
 
-fn owner_and_dacl(bytes: &[u8]) -> Result<(PSID, *const ACL), SnapshotError> {
+fn owner_and_dacl(bytes: &[u8]) -> Result<(&[u8], &[u8]), SnapshotError> {
     if bytes.len() < size_of::<SECURITY_DESCRIPTOR_RELATIVE>()
         || !bytes
             .as_ptr()
@@ -569,22 +579,31 @@ fn owner_and_dacl(bytes: &[u8]) -> Result<(PSID, *const ACL), SnapshotError> {
     {
         return Err(SnapshotError::DescriptorInvalid);
     }
-    let owner = bytes[descriptor_offset(bytes, header.Owner)?..]
-        .as_ptr()
-        .cast_mut()
-        .cast();
-    if sid_width(bytes.as_ptr(), bytes.len(), owner).is_none() {
-        return Err(SnapshotError::DescriptorInvalid);
-    }
+    let owner_begin = descriptor_offset(bytes, header.Owner)?;
+    let owner = bytes[owner_begin..].as_ptr().cast_mut().cast();
+    let owner_width =
+        sid_width(bytes.as_ptr(), bytes.len(), owner).ok_or(SnapshotError::DescriptorInvalid)?;
+    let owner_end = owner_begin + owner_width;
     if header.Control & (SE_DACL_PRESENT | SE_DACL_PROTECTED) != SE_DACL_PRESENT | SE_DACL_PROTECTED
         || header.Dacl == 0
     {
         return Err(SnapshotError::NotProtected);
     }
-    let acl = bytes[descriptor_offset(bytes, header.Dacl)?..]
-        .as_ptr()
-        .cast::<ACL>();
-    Ok((owner, acl))
+    let acl_begin = descriptor_offset(bytes, header.Dacl)?;
+    let acl = bytes[acl_begin..].as_ptr().cast::<ACL>();
+    if !acl.is_aligned() || !covers(bytes.as_ptr(), bytes.len(), acl.cast(), size_of::<ACL>()) {
+        return Err(SnapshotError::DescriptorInvalid);
+    }
+    // SAFETY: the aligned ACL header is wholly in the live descriptor.
+    let acl_width = unsafe { (*acl).AclSize as usize };
+    if acl_width < size_of::<ACL>() || !covers(bytes.as_ptr(), bytes.len(), acl.cast(), acl_width) {
+        return Err(SnapshotError::DescriptorInvalid);
+    }
+    let acl_end = acl_begin + acl_width;
+    if owner_begin < acl_end && acl_begin < owner_end {
+        return Err(SnapshotError::DescriptorInvalid);
+    }
+    Ok((&bytes[owner_begin..owner_end], &bytes[acl_begin..acl_end]))
 }
 
 fn private_snapshot(dir: &HeldDirectory, user: &ProcessUser) -> Result<(), SnapshotError> {
@@ -604,20 +623,20 @@ fn private_snapshot(dir: &HeldDirectory, user: &ProcessUser) -> Result<(), Snaps
     if status != STATUS_SUCCESS {
         return Err(SnapshotError::DescriptorUnavailable);
     }
-    let bytes = descriptor.bytes(returned as usize)?;
-    let (owner, acl) = owner_and_dacl(bytes)?;
+    verify_private_descriptor(descriptor.bytes(returned as usize)?, user)
+}
+
+fn verify_private_descriptor(bytes: &[u8], user: &ProcessUser) -> Result<(), SnapshotError> {
+    let (owner, dacl) = owner_and_dacl(bytes)?;
+    let owner = owner.as_ptr().cast_mut().cast();
     // SAFETY: both SIDs were validated, bounded and remain alive.
     if unsafe { EqualSid(owner, user.sid) } == 0 {
         return Err(SnapshotError::OwnerNotProcessUser);
     }
-    if !acl.is_aligned() || !covers(bytes.as_ptr(), bytes.len(), acl.cast(), size_of::<ACL>()) {
-        return Err(SnapshotError::DescriptorInvalid);
-    }
-    // SAFETY: the aligned ACL header was bounded before dereference.
-    let (acl_bytes, ace_count) = unsafe { ((*acl).AclSize as usize, (*acl).AceCount) };
-    if acl_bytes < size_of::<ACL>() || !covers(bytes.as_ptr(), bytes.len(), acl.cast(), acl_bytes) {
-        return Err(SnapshotError::DescriptorInvalid);
-    }
+    let acl = dacl.as_ptr().cast::<ACL>();
+    let acl_bytes = dacl.len();
+    // SAFETY: owner_and_dacl validated the aligned ACL header and extent.
+    let ace_count = unsafe { (*acl).AceCount };
     // SAFETY: the entire advertised ACL is live and bounded.
     if unsafe { IsValidAcl(acl) } == 0 {
         return Err(SnapshotError::DescriptorInvalid);
@@ -771,8 +790,8 @@ mod tests {
         buffer.0[8] = 0x0008_0002;
         let bytes = buffer.bytes(40).unwrap();
         let (owner, dacl) = owner_and_dacl(bytes).unwrap();
-        assert_eq!(owner.addr() - bytes.as_ptr().addr(), 20);
-        assert_eq!(dacl.addr() - bytes.as_ptr().addr(), 32);
+        assert_eq!(owner.as_ptr().addr() - bytes.as_ptr().addr(), 20);
+        assert_eq!(dacl.as_ptr().addr() - bytes.as_ptr().addr(), 32);
 
         // A returned incomplete SID cannot support authorization.
         assert_eq!(

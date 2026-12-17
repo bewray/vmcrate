@@ -1,0 +1,410 @@
+//! Native qualification of a deliberately unrouted private child primitive.
+//! Do not enable state startup through this module.
+
+use super::*;
+use std::ffi::c_void;
+use windows_sys::Wdk::Storage::FileSystem::FILE_CREATE;
+use windows_sys::Win32::Foundation::{LocalFree, STATUS_OBJECT_NAME_COLLISION};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows_sys::Win32::Storage::FileSystem::{FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_NORMAL};
+use windows_sys::Win32::System::WindowsProgramming::FILE_CREATED;
+
+struct ChildName(OrdinaryChild);
+
+impl ChildName {
+    fn parse(name: &str) -> io::Result<Self> {
+        let bytes = name.as_bytes();
+        let ordinal_device =
+            bytes.len() == 4 && matches!(&bytes[..3], b"com" | b"lpt") && bytes[3].is_ascii_digit();
+        if !(1..=64).contains(&bytes.len())
+            || !bytes[0].is_ascii_alphanumeric()
+            || !bytes
+                .iter()
+                .all(|&b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
+            || matches!(name, "con" | "aux" | "nul" | "prn")
+            || ordinal_device
+        {
+            return Err(unsupported("expected one fixed private child name"));
+        }
+        Ok(Self(OrdinaryChild(name.encode_utf16().collect())))
+    }
+}
+
+struct LocalAllocation(*mut c_void);
+
+impl Drop for LocalAllocation {
+    fn drop(&mut self) {
+        // SAFETY: all instances own LocalAlloc outputs transferred by Win32.
+        unsafe { LocalFree(self.0) };
+    }
+}
+
+fn owner_text(user: &ProcessUser) -> io::Result<String> {
+    let mut raw = null_mut();
+    // SAFETY: the process token SID has validated bounds, and raw is writable.
+    if unsafe { ConvertSidToStringSidW(user.sid, &mut raw) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if raw.is_null() {
+        return Err(io::Error::other("missing process SID encoding"));
+    }
+    let _allocation = LocalAllocation(raw.cast());
+    if !raw.is_aligned() {
+        return Err(io::Error::other("unaligned process SID encoding"));
+    }
+    let mut encoded = String::new();
+    for index in 0..184 {
+        // SAFETY: success returns an aligned, NUL-terminated allocation.
+        // Successive reads stop at the first terminator and have a fixed cap.
+        let unit = unsafe { *raw.add(index) };
+        if unit == 0 {
+            return if encoded.starts_with("S-1-") {
+                Ok(encoded)
+            } else {
+                Err(io::Error::other("invalid process SID prefix"))
+            };
+        }
+        let byte =
+            u8::try_from(unit).map_err(|_| io::Error::other("invalid process SID encoding"))?;
+        if !matches!(byte, b'S' | b'-' | b'0'..=b'9') {
+            return Err(io::Error::other("invalid process SID encoding"));
+        }
+        encoded.push(char::from(byte));
+    }
+    Err(io::Error::other("overlong process SID encoding"))
+}
+
+struct SecurityDescriptor {
+    allocation: LocalAllocation,
+    len: usize,
+}
+
+impl SecurityDescriptor {
+    fn from_sddl(sddl: &str) -> io::Result<Self> {
+        let input: Vec<_> = sddl.encode_utf16().chain([0]).collect();
+        let mut raw = null_mut();
+        let mut bytes = 0;
+        // SAFETY: input and output slots are live and writable as required.
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                input.as_ptr(),
+                SDDL_REVISION_1,
+                &mut raw,
+                &mut bytes,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if raw.is_null() {
+            return Err(io::Error::other("missing new child descriptor"));
+        }
+        let allocation = LocalAllocation(raw);
+        let len = bytes as usize;
+        if !(size_of::<SECURITY_DESCRIPTOR_RELATIVE>()..=DESCRIPTOR_LIMIT).contains(&len) {
+            return Err(io::Error::other("invalid new child descriptor size"));
+        }
+        Ok(Self { allocation, len })
+    }
+
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: the successful converter returned len bytes in this live allocation.
+        unsafe { std::slice::from_raw_parts(self.allocation.0.cast(), self.len) }
+    }
+}
+
+fn owner_only_descriptor(user: &ProcessUser) -> io::Result<SecurityDescriptor> {
+    let owner = owner_text(user)?;
+    let descriptor = SecurityDescriptor::from_sddl(&format!("O:{owner}D:P(A;;FA;;;{owner})"))?;
+    verify_private_descriptor(descriptor.bytes(), user)
+        .map_err(|_| unsupported("refusing unverified new child descriptor"))?;
+    Ok(descriptor)
+}
+
+#[derive(Debug)]
+enum CreateRefusal {
+    BeforeRequest(io::Error),
+    AlreadyExists,
+    UnverifiedAfterRequest(io::Error),
+}
+
+impl std::fmt::Display for CreateRefusal {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BeforeRequest(error) => write!(out, "no child create issued: {error}"),
+            Self::AlreadyExists => out.write_str("directory collision; no reopen"),
+            Self::UnverifiedAfterRequest(error) => write!(
+                out,
+                "child create outcome unverified; preserve any artifact for reconciliation: {error}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CreateRefusal {}
+
+struct PrivateParentForCreate {
+    checked: VerifiedPrivateDirectory,
+}
+
+struct CreatedPrivateChild<'parent> {
+    directory: HeldDirectory,
+    _parent: &'parent PrivateParentForCreate,
+}
+
+impl PrivateParentForCreate {
+    fn open(path: &Path) -> io::Result<Self> {
+        let path = parse_explicit_dos(path)?;
+        if path.children.is_empty() {
+            return Err(unsupported("the volume itself cannot be a create parent"));
+        }
+        let walk = HeldWalk::open_with_leaf_access(path, READ_CONTROL | FILE_ADD_SUBDIRECTORY)?;
+        let checked = VerifiedPrivateDirectory::verify(walk).map_err(|_| {
+            unsupported("create parent is not an exact protected owner-only directory")
+        })?;
+        Ok(Self { checked })
+    }
+
+    fn parent_still_private(&self, user: &ProcessUser) -> io::Result<&HeldDirectory> {
+        let walk = &self.checked.walk;
+        let parent = walk
+            .directories
+            .last()
+            .ok_or_else(|| unsupported("missing held parent"))?;
+        if !walk.still_direct()
+            || !walk.directories.iter().all(|dir| {
+                is_ordinary_directory(&dir.handle).unwrap_or(false)
+                    && directory_identity(&dir.handle).is_ok_and(|id| id == dir.identity)
+            })
+            || private_snapshot(parent, user).is_err()
+        {
+            return Err(unsupported("unverified held private parent"));
+        }
+        Ok(parent)
+    }
+
+    fn create_child(&self, name: &ChildName) -> Result<CreatedPrivateChild<'_>, CreateRefusal> {
+        let user = process_user().map_err(CreateRefusal::BeforeRequest)?;
+        let descriptor = owner_only_descriptor(&user).map_err(CreateRefusal::BeforeRequest)?;
+        let parent = self
+            .parent_still_private(&user)
+            .map_err(CreateRefusal::BeforeRequest)?;
+        let child = create_relative(parent, name, &descriptor)?;
+        self.prove_child(name, child, &user)
+            .map_err(CreateRefusal::UnverifiedAfterRequest)
+    }
+
+    fn prove_child(
+        &self,
+        name: &ChildName,
+        directory: HeldDirectory,
+        user: &ProcessUser,
+    ) -> io::Result<CreatedPrivateChild<'_>> {
+        let parent = self.parent_still_private(user)?;
+        let walk = &self.checked.walk;
+        let root_guid = held_name(&walk.directories[0], VOLUME_NAME_GUID)?;
+        let mut expected = held_name(parent, VOLUME_NAME_NT)?;
+        expected.push(u16::from(b'\\'));
+        expected.extend_from_slice(&name.0.0);
+        if directory.identity.volume_serial != parent.identity.volume_serial
+            || walk
+                .directories
+                .iter()
+                .any(|dir| dir.identity == directory.identity)
+            || held_name(&directory, VOLUME_NAME_NT)? != expected
+            || volume_guid_prefix(&held_name(&directory, VOLUME_NAME_GUID)?)? != root_guid
+            || private_snapshot(&directory, user).is_err()
+            || !is_ordinary_directory(&directory.handle)?
+            || directory_identity(&directory.handle)? != directory.identity
+        {
+            return Err(unsupported(
+                "new child's exact owner, location or identity was not proved",
+            ));
+        }
+        self.parent_still_private(user)?;
+        Ok(CreatedPrivateChild {
+            directory,
+            _parent: self,
+        })
+    }
+}
+
+/// No delete, overwrite, path fallback or OPEN_IF. The caller must not
+/// assume a failed proof means no artifact was created.
+fn create_relative(
+    parent: &HeldDirectory,
+    name: &ChildName,
+    descriptor: &SecurityDescriptor,
+) -> Result<HeldDirectory, CreateRefusal> {
+    let mut wide = name.0.0.clone();
+    let len = (wide.len() * size_of::<u16>()) as u16;
+    let name = UNICODE_STRING {
+        Length: len,
+        MaximumLength: len,
+        Buffer: wide.as_mut_ptr(),
+    };
+    let attributes = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: parent.handle.as_raw_handle(),
+        ObjectName: &name,
+        Attributes: OBJ_DONT_REPARSE,
+        SecurityDescriptor: descriptor.allocation.0.cast(),
+        SecurityQualityOfService: null(),
+    };
+    let mut raw = null_mut();
+    let mut info = IO_STATUS_BLOCK::default();
+    // SAFETY: the counted name and owner/DACL descriptor remain allocated.
+    // The returned handle and I/O status have writable slots. This is an
+    // exclusive relative create, and the handle requests read evidence only.
+    let status = unsafe {
+        NtCreateFile(
+            &mut raw,
+            FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
+            &attributes,
+            &mut info,
+            null(),
+            FILE_ATTRIBUTE_NORMAL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_CREATE,
+            FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+            null(),
+            0,
+        )
+    };
+    if status == STATUS_OBJECT_NAME_COLLISION {
+        return Err(CreateRefusal::AlreadyExists);
+    }
+    if status < 0 {
+        // SAFETY: value-only translation of the returned NTSTATUS.
+        return Err(CreateRefusal::UnverifiedAfterRequest(
+            io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) as i32 }),
+        ));
+    }
+    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+        return Err(CreateRefusal::UnverifiedAfterRequest(io::Error::other(
+            "no child handle",
+        )));
+    }
+    // SAFETY: a nonnegative status returned a live handle to close, even if
+    // proof must refuse the outcome below.
+    let created = unsafe { File::from_raw_handle(raw) };
+    if status != STATUS_SUCCESS || info.Information != FILE_CREATED as usize {
+        return Err(CreateRefusal::UnverifiedAfterRequest(io::Error::other(
+            "no exact FILE_CREATED receipt",
+        )));
+    }
+    ordinary_ntfs_directory_handle(created).map_err(CreateRefusal::UnverifiedAfterRequest)
+}
+
+#[test]
+fn private_child_names_reject_aliases_before_io() {
+    assert!(ChildName::parse("leaf-01_new").is_ok());
+    for name in [
+        "", "NUL", "con", "com0", "lpt9", "aux", ".", "..", "p.", "p ", "p:alt", "-p", "p/q",
+        r"p\q",
+    ] {
+        assert!(ChildName::parse(name).is_err(), "{name:?}");
+    }
+    assert!(ChildName::parse(&"a".repeat(65)).is_err());
+}
+
+#[test]
+fn native_private_child_creation_is_exclusive_and_never_adopts_unknown_evidence()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Opt in through the existing disposable Windows diagnostics runner
+    // namespace. No app state, user paths, recursion or automatic cleanup.
+    let scratch =
+        std::env::var_os("RUNNER_TEMP").ok_or_else(|| unsupported("runner scratch required"))?;
+    let scratch = Path::new(&scratch);
+    let path = parse_explicit_dos(scratch)?;
+    if path.children.is_empty() {
+        return Err(unsupported("runner scratch cannot be a volume root").into());
+    }
+    let anchor = HeldWalk::open_with_leaf_access(path, READ_CONTROL | FILE_ADD_SUBDIRECTORY)?;
+    let anchor_dir = anchor
+        .directories
+        .last()
+        .ok_or_else(|| unsupported("missing runner scratch handle"))?;
+    let user = process_user()?;
+    let run = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let parent_name = format!("vmcrate-private-child-{}-{run}", std::process::id());
+    let owned_descriptor = owner_only_descriptor(&user)?;
+    let fixture = create_relative(
+        anchor_dir,
+        &ChildName::parse(&parent_name)?,
+        &owned_descriptor,
+    )?;
+    let fixture_path = scratch.join(parent_name);
+    let parent = PrivateParentForCreate::open(&fixture_path)?;
+    assert_eq!(
+        parent.parent_still_private(&user)?.identity,
+        fixture.identity
+    );
+
+    let child_name = ChildName::parse("created-child")?;
+    let child = parent.create_child(&child_name)?;
+    assert!(matches!(
+        parent.create_child(&child_name),
+        Err(CreateRefusal::AlreadyExists)
+    ));
+    let same = open_directory(
+        DirectoryName::Child {
+            parent: &fixture,
+            name: &child_name.0,
+        },
+        READ_CONTROL,
+    )?;
+    assert_eq!(same.identity, child.directory.identity);
+
+    let shared_name = ChildName::parse("shared-parent")?;
+    let owner = owner_text(&user)?;
+    let shared_acl = SecurityDescriptor::from_sddl(&format!(
+        "O:{owner}D:P(A;;FA;;;{owner})(A;;0x00000001;;;BU)"
+    ))?;
+    let shared = create_relative(
+        parent.parent_still_private(&user)?,
+        &shared_name,
+        &shared_acl,
+    )?;
+    assert_eq!(
+        private_snapshot(&shared, &user),
+        Err(SnapshotError::AdditionalAccess)
+    );
+    assert!(PrivateParentForCreate::open(&fixture_path.join("shared-parent")).is_err());
+    assert!(
+        !fixture_path
+            .join("shared-parent/created-child")
+            .try_exists()
+            .unwrap()
+    );
+
+    // Deliberately refuse the proof for an owned fresh scratch directory.
+    // The primitive must not clean up or replace the resulting artifact.
+    let proof_gap = ChildName::parse("unverified-child")?;
+    let fresh = create_relative(
+        parent.parent_still_private(&user)?,
+        &proof_gap,
+        &owned_descriptor,
+    )?;
+    let expected_volume = fresh.identity.volume_serial;
+    let expected_file_id = fresh.identity.file_id;
+    assert!(parent.prove_child(&child_name, fresh, &user).is_err());
+    let preserved = open_directory(
+        DirectoryName::Child {
+            parent: &fixture,
+            name: &proof_gap.0,
+        },
+        READ_CONTROL,
+    )?;
+    assert_eq!(preserved.identity.file_id, expected_file_id);
+    assert_eq!(preserved.identity.volume_serial, expected_volume);
+    assert!(matches!(
+        parent.create_child(&proof_gap),
+        Err(CreateRefusal::AlreadyExists)
+    ));
+    Ok(())
+}
