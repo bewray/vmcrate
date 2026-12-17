@@ -335,21 +335,17 @@ pub fn validate_features(
             cfg.backend.as_conf()
         );
     }
-    // A2.3: Hyper-V host mounts are admitted — capability label
-    // `host_mounts = limited` (push-copy): the adapter encodes `--push-mount`
-    // markers at `build_run_args` and materializes each one at start through
-    // `Enable-VMIntegrationService` + `Copy-VMFile`. That is a one-way
-    // host→guest snapshot: no virtiofs, no live sync, `ro` not enforceable on
-    // the guest copy, and guest→host sync-back is not implemented — the
-    // adapter exposes no pull path, so anything expecting files to flow back
-    // fails closed by construction. vetu has no mount materialization and
-    // stays rejected; micro VMs have no shared-folder device either —
-    // copy-in travels over the vmicro control channel.
+    // Vetu has no mount materialization; micro VMs have no shared-folder
+    // device either (copy-in travels over the vmicro control channel).
+    // Keep these backend-specific denials before the Windows host gate.
     if matches!(kind, BackendKind::Vetu | BackendKind::Micro) && !mounts.is_empty() {
         bail!(
             "backend '{}' does not support host directory mounts",
             cfg.backend.as_conf()
         );
+    }
+    if !mounts.is_empty() {
+        crate::security::require_host_mount_admission()?;
     }
     if matches!(
         kind,
@@ -839,13 +835,10 @@ mod tests {
 
     // ---- HyperV: capability contract (A2.2 adapter, A2.3 push mounts) ------
 
-    /// The Hyper-V adapter landed (A2.2) and host mounts landed as push-copy
-    /// (A2.3): Windows/Linux guests, GUI through the vmconnect Enhanced
-    /// Session viewer, `host_mounts = limited` (one-way Copy-VMFile snapshot
-    /// at start — the gate admits them, the adapter materializes them), no
-    /// Rosetta, no managed peer networking.
+    /// Hyper-V capability checks: Windows/Linux guests and the GUI viewer,
+    /// but no Rosetta, peer network or active Windows host mount admission.
     #[test]
-    fn hyperv_capabilities_mounts_limited_rosetta_and_peer_rejected() {
+    fn hyperv_capabilities_host_mount_gate_rosetta_and_peer_rejected() {
         use crate::platform::GuestOs;
         let cfg = test_cfg(BackendKind::HyperV);
         // guests: Windows and Linux yes, macOS no
@@ -857,8 +850,8 @@ mod tests {
         assert!(err.contains("runs Windows and Linux guests only"), "{err}");
         // GUI rides the vmconnect viewer now
         assert!(validate_features_for_backend(&cfg, BackendKind::HyperV, true, "no", &[]).is_ok());
-        // mounts admitted (A2.3 push-copy): headless and GUI, plain and
-        // sanitized — the materialization contract lives in the adapter
+        // The adapter's Unix shim contract still covers argument assembly.
+        // On Windows the mount-policy gate rejects both variants.
         let mount = crate::state::Mount {
             host: "/tmp/project".into(),
             alias: "project".into(),
@@ -869,13 +862,20 @@ mod tests {
             alias: "project".into(),
             flags: "sanitize".into(),
         };
-        assert!(
-            validate_features_for_backend(&cfg, BackendKind::HyperV, false, "no", &[mount]).is_ok()
-        );
-        assert!(
-            validate_features_for_backend(&cfg, BackendKind::HyperV, true, "no", &[sanitized])
-                .is_ok()
-        );
+        for result in [
+            validate_features_for_backend(&cfg, BackendKind::HyperV, false, "no", &[mount]),
+            validate_features_for_backend(&cfg, BackendKind::HyperV, true, "no", &[sanitized]),
+        ] {
+            if cfg!(windows) {
+                let error = result.unwrap_err();
+                assert_eq!(
+                    error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                    std::io::ErrorKind::Unsupported
+                );
+            } else {
+                assert!(result.is_ok());
+            }
+        }
         // Rosetta stays rejected
         let err = validate_features_for_backend(&cfg, BackendKind::HyperV, false, "yes", &[])
             .unwrap_err()

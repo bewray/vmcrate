@@ -17,6 +17,7 @@ use std::process::Command;
 /// exclusions for every secret found.
 /// Refresh a sanitized, read-only copy of a VM mount while excluding secrets.
 pub fn sync_mount(cfg: &Config, state: &State, name: &str, m: &Mount) -> Result<()> {
+    security::require_host_mount_admission()?;
     security::check_mount_alias(&m.alias)?;
     let dst = state.sync_dir(name, &m.alias);
     std::fs::create_dir_all(&dst)

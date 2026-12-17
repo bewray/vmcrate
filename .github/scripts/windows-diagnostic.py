@@ -14,7 +14,10 @@ TAINT = ROOT / "possible-descendants.json"
 KIND = ("lib", "bin", "test")
 JOURNAL_TARGET = "windows_journal_directory_probe"
 JOURNAL_PROBE = "journal_directory_open_and_flush_are_distinct_observations"
-INTEGRATION = {"hidden_worker", "operation_locks", "run", "runs", "tui_background", "workspace", JOURNAL_TARGET, "windows_directory_identity"}
+INTEGRATION = {
+    "hidden_worker", "operation_locks", "run", "runs", "tui_background", "workspace",
+    JOURNAL_TARGET, "windows_directory_identity", "windows_mount_admission",
+}
 BROKER_NOT_RUN = "sandbox_broker::provider_transport_tests::"
 OUTCOME = re.compile(r"^test ([A-Za-z0-9_:]+) \.\.\. (ok|FAILED)$", re.M)
 TEST = re.compile(r"^(\S+): test$", re.M)

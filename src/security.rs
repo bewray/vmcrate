@@ -115,8 +115,73 @@ const SOURCE_CODE_SUFFIXES: &[&str] = &[
     ".jl", ".r", ".proto",
 ];
 
+/// Windows paths cannot enter the Unix lexical ancestry policy. Until native
+/// held-directory ancestry covers both allow and protected zones, refuse
+/// before probing a candidate path, even for sanitized or forced mounts.
+pub(crate) fn require_host_mount_admission() -> Result<()> {
+    if cfg!(windows) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "host mount admission is unsupported on Windows: native NTFS ancestry is not verified",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn windows_mount_record_is_absent(error: &std::io::Error) -> bool {
+    use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+
+    // NotFound also includes a missing parent. That is not evidence that
+    // this leaf is absent in the directory just inspected.
+    error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32)
+}
+
+/// On Windows, reject any recorded or uncertain mount entry without reading
+/// its contents. This is a conservative metadata preflight, not authorization
+/// to open a mount path or a durable proof of the state root's ancestry.
+#[cfg(windows)]
+pub(crate) fn require_no_unverified_stored_mounts(
+    state: &crate::state::State,
+    name: &str,
+) -> Result<()> {
+    use anyhow::Context as _;
+    use std::os::windows::fs::MetadataExt as _;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    check_vm_name(name)?;
+    // A name like NUL remains a DOS device even with the .mounts suffix.
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let dos_device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || matches!(stem.as_bytes(), [b'C', b'O', b'M', slot] | [b'L', b'P', b'T', slot] if slot.is_ascii_digit());
+    if dos_device {
+        return require_host_mount_admission()
+            .context("VM name is not an ordinary Windows mount-record name");
+    }
+
+    let root_is_ordinary = state.dir.is_absolute()
+        && fs::symlink_metadata(&state.dir).is_ok_and(|meta| {
+            meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+        });
+    if !root_is_ordinary {
+        return require_host_mount_admission().context("cannot inspect stored mount state");
+    }
+
+    match fs::symlink_metadata(state.mounts_file(name)) {
+        Err(err) if windows_mount_record_is_absent(&err) => Ok(()),
+        _ => require_host_mount_admission()
+            .with_context(|| format!("unverified stored mounts for VM '{name}'")),
+    }
+}
+
 /// is_mount_allowed() analogue: Ok means allowed, Err means forbidden (the warn is already printed).
 pub fn is_mount_allowed(cfg: &Config, raw: &Path) -> Result<()> {
+    require_host_mount_admission()?;
     // canonicalize before matching: resolves symlinks and `..` first
     let p = match fs::canonicalize(raw) {
         Ok(p) => p,
@@ -315,8 +380,22 @@ fn display_finding_path(path: &Path) -> String {
     rendered
 }
 
+fn render_mount_findings(root: &Path, findings: &[PathBuf]) -> String {
+    let mut list = String::new();
+    for finding in findings {
+        let rel = finding.strip_prefix(root).unwrap_or(finding);
+        list.push_str(&format!("    - {}\n", display_finding_path(rel)));
+    }
+    list
+}
+
+fn secret_findings_allowed(policy: SecretPolicy, force: bool) -> bool {
+    force || policy == SecretPolicy::Warn
+}
+
 /// A denial comes back as Err; the command prints it and exits.
 pub fn check_mount_safety(cfg: &Config, raw: &Path, force: bool) -> Result<()> {
+    require_host_mount_admission()?;
     if !raw.is_dir() {
         return Err(anyhow!(
             "the mount path does not exist or is not a directory: {}",
@@ -328,13 +407,8 @@ pub fn check_mount_safety(cfg: &Config, raw: &Path, force: bool) -> Result<()> {
 
     let findings = scan_secrets(cfg, raw);
     if !findings.is_empty() {
-        let mut list = String::new();
-        for f in &findings {
-            // render each finding as "    - <path relative to the mount root>"
-            let rel = f.strip_prefix(raw).unwrap_or(f);
-            list.push_str(&format!("    - {}\n", display_finding_path(rel)));
-        }
-        if force || cfg.secret_policy == SecretPolicy::Warn {
+        let list = render_mount_findings(raw, &findings);
+        if secret_findings_allowed(cfg.secret_policy, force) {
             ui::warn(format!(
                 "secrets found in '{}' — the AI inside the VM would get access to them!",
                 raw.display()
@@ -421,6 +495,7 @@ mod tests {
         crate::testutil::TempDir::new(&dev, &format!("vmcrate-sec-{tag}"))
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn system_zones_denied() {
         let cfg = test_cfg(&["/Users/x/Dev"], SecretPolicy::Deny);
@@ -445,6 +520,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn whitelist_rules() {
         let root = tmpdir("root");
@@ -627,15 +703,60 @@ mod tests {
         fs::write(nested.join("server.pem"), "x").unwrap();
 
         let deny = test_cfg(&[&proj.to_string_lossy()], SecretPolicy::Deny);
-        let err = check_mount_safety(&deny, &proj, false)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.lines().any(|line| line == "    - nested/server.pem"),
-            "{err}"
-        );
+        let report = render_mount_findings(&proj, &scan_secrets(&deny, &proj));
+        assert_eq!(report, "    - nested/server.pem\n");
+        #[cfg(not(windows))]
+        {
+            let error = check_mount_safety(&deny, &proj, false)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(&report), "{error}");
+        }
     }
 
+    #[test]
+    fn secret_finding_policy_is_independent_of_host_path_admission() {
+        assert!(!secret_findings_allowed(SecretPolicy::Deny, false));
+        assert!(secret_findings_allowed(SecretPolicy::Deny, true));
+        assert!(secret_findings_allowed(SecretPolicy::Warn, false));
+        assert!(secret_findings_allowed(SecretPolicy::Warn, true));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_mount_record_absence_excludes_missing_parent() {
+        use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+
+        let missing_file = std::io::Error::from_raw_os_error(ERROR_FILE_NOT_FOUND as i32);
+        let missing_parent = std::io::Error::from_raw_os_error(ERROR_PATH_NOT_FOUND as i32);
+        assert!(windows_mount_record_is_absent(&missing_file));
+        assert_eq!(missing_parent.kind(), std::io::ErrorKind::NotFound);
+        assert!(!windows_mount_record_is_absent(&missing_parent));
+        assert!(!windows_mount_record_is_absent(&std::io::Error::from(
+            std::io::ErrorKind::NotFound
+        )));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_mount_policy_refuses_before_path_resolution_even_for_force_and_sanitize() {
+        let raw = Path::new(r"Q:\not-resolved-by-vmcrate");
+        let cfg = test_cfg(&[r"Q:\"], SecretPolicy::Warn);
+        for result in [
+            is_mount_allowed(&cfg, raw),
+            check_mount_safety(&cfg, raw, true),
+            check_mount(&cfg, raw, "sanitize,force"),
+        ] {
+            let error = result.unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                std::io::ErrorKind::Unsupported,
+                "{error:#}"
+            );
+        }
+    }
+
+    #[cfg(not(windows))]
     #[test]
     fn policies_deny_warn_force() {
         let root = tmpdir("policy");

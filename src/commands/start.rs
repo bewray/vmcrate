@@ -29,6 +29,8 @@ pub fn run_named(ctx: &Ctx, name: &str, gui: bool, headless: bool) -> Result<i32
     }
     let name = name.to_string();
     let state = &ctx.state;
+    #[cfg(windows)]
+    crate::security::require_no_unverified_stored_mounts(state, &name)?;
     let vm_cfg = ctx.config_for_vm(&name)?;
     let cfg = &vm_cfg;
     api::backend_host_supported_for_kind(cfg, cfg.backend)?;
@@ -56,7 +58,12 @@ pub fn run_named(ctx: &Ctx, name: &str, gui: bool, headless: bool) -> Result<i32
     let guest = crate::platform::validate_guest_os(&os)?;
     api::guest_supported(cfg, guest)?;
     let rosetta = state.conf_value(&name, "ROSETTA", "no")?;
+    #[cfg(not(windows))]
     let mounts = state.read_mounts(&name);
+    // Even after the metadata check, never read or apply a Windows mount
+    // entry. The Backend's own guard rejects manually supplied push markers.
+    #[cfg(windows)]
+    let mounts: Vec<crate::state::Mount> = Vec::new();
     api::validate_features(cfg, gui, &rosetta, &mounts)?;
 
     // Do not mutate persistent resources or refreshed mount copies on a

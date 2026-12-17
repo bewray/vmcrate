@@ -22,6 +22,8 @@ pub fn run_named(ctx: &Ctx, name: &str) -> Result<i32> {
 }
 
 fn run_named_full(ctx: &Ctx, name: &str, gui: bool, headless: bool) -> Result<i32> {
+    #[cfg(windows)]
+    crate::security::require_no_unverified_stored_mounts(&ctx.state, name)?;
     let cfg = ctx.config_for_vm(name)?;
     if ctx.state.conf_value(name, "RUN_NETWORK_POLICY", "")? == "host-mediated-v1" {
         bail!(

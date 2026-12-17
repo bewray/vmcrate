@@ -140,8 +140,26 @@ fn parent_process_id() -> u32 {
     0
 }
 
+/// Refuse explicit host mount requests before configuration or state setup.
+#[doc(hidden)]
+pub fn preflight_host_mount_request(cmd: &Cmd) -> Result<()> {
+    use crate::cli::MountAction;
+    match cmd {
+        Cmd::Create { mounts, .. } if !mounts.is_empty() => {
+            crate::security::require_host_mount_admission()
+        }
+        Cmd::Mount {
+            action: Some(MountAction::Add { .. }),
+            ..
+        }
+        | Cmd::Sync { .. } => crate::security::require_host_mount_admission(),
+        _ => Ok(()),
+    }
+}
+
 /// Dispatch a CLI command through admission, locking, and journaling.
 pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> Result<i32> {
+    preflight_host_mount_request(&cmd)?;
     // The hidden worker is served by the binary before `Ctx` exists (see
     // `main::execute_command`); dispatching it here would run it after full
     // operator-plane initialization, which is the original bug this prevents.

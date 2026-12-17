@@ -280,6 +280,16 @@ fn up(
     keep_going: bool,
 ) -> Result<i32> {
     let selected = compose.filter_profiles(compose.select(wanted)?, profiles);
+    if selected.iter().any(|spec| !spec.mounts.is_empty()) {
+        crate::security::require_host_mount_admission()?;
+    }
+    #[cfg(windows)]
+    for spec in &selected {
+        let name = compose.full_name(&ctx.cfg, spec);
+        // Decide for the whole plan before pulling, cloning, or starting
+        // earlier services. Never read a stored mount's untrusted contents.
+        crate::security::require_no_unverified_stored_mounts(&ctx.state, &name)?;
+    }
     let levels = compose.topo_levels(&selected)?;
     validate_links(compose, &selected, &ctx.cfg)?;
     // Validate the entire selected plan before the first pull, clone or start.

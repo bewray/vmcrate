@@ -7,6 +7,9 @@ use anyhow::{Context as _, Result, bail};
 
 /// List, add, or remove mounts for a VM.
 pub fn run(ctx: &Ctx, raw_name: &str, action: Option<MountAction>) -> Result<i32> {
+    if matches!(&action, Some(MountAction::Add { .. })) {
+        crate::security::require_host_mount_admission()?;
+    }
     let name = ctx.normalize_name(raw_name)?;
     ctx.state.require_vm(&name)?;
     let vm_cfg = ctx.config_for_vm(&name)?;

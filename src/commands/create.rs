@@ -45,6 +45,9 @@ pub struct CreateOpts {
 
 /// Create a VM from the resolved image and requested configuration.
 pub fn run(ctx: &Ctx, o: CreateOpts) -> Result<i32> {
+    if !o.mounts.is_empty() {
+        security::require_host_mount_admission()?;
+    }
     let profile = o
         .sandbox
         .as_deref()

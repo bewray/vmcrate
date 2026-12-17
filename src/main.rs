@@ -58,6 +58,7 @@ fn execute_command(cmd: cli::Cmd, verbose: u8, quiet: bool) -> anyhow::Result<i3
     if matches!(&cmd, cli::Cmd::Oauth { .. }) {
         commands::oauth::require_private_host_storage()?;
     }
+    commands::preflight_host_mount_request(&cmd)?;
     let read_only_plan = matches!(&cmd, cli::Cmd::Run { plan: true, .. });
     let ctx = if read_only_plan {
         ctx::Ctx::from_env_read_only()?

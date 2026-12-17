@@ -1027,6 +1027,9 @@ mod windows_impl {
         /// runner (headless) / the viewer (GUI); Hyper-V's `Get-VM` state is
         /// the authoritative liveness source either way.
         fn run_detached(&self, cfg: &Config, args: &[String], log_file: &Path) -> Result<u32> {
+            if args.iter().any(|arg| arg.starts_with(PUSH_MOUNT_ARG)) {
+                crate::security::require_host_mount_admission()?;
+            }
             let name = args
                 .last()
                 .map(String::as_str)

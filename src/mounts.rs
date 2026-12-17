@@ -245,19 +245,8 @@ mod tests {
         check_alias_collisions(&specs).unwrap();
     }
 
-    #[test]
-    fn add_rejects_alias_bound_to_another_host() {
-        // never std::env::temp_dir(): macOS canonicalizes it into a system zone
-        let base = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        let dir =
-            crate::testutil::TempDir::new(&Path::new(&base).join("Dev"), "vmcrate-mounts-alias");
-        let a = dir.join("projA");
-        let b = dir.join("projB");
-        let state_dir = dir.join("state");
-        std::fs::create_dir_all(&a).unwrap();
-        std::fs::create_dir_all(&b).unwrap();
-        std::fs::create_dir_all(&state_dir).unwrap();
-        let cfg = Config {
+    fn mount_config(root: &Path, state_dir: &Path) -> Config {
+        Config {
             tart_bin: "tart".into(),
             vetu_bin: "vetu".into(),
             micro_bin: "vmicro".into(),
@@ -274,16 +263,32 @@ mod tests {
             default_cpu: "4".into(),
             default_memory_mb: "4096".into(),
             default_disk_gb: "60".into(),
-            allowed_mount_roots_raw: dir.path().to_string_lossy().to_string(),
-            allowed_mount_roots: vec![dir.path().to_path_buf()],
+            allowed_mount_roots_raw: root.to_string_lossy().to_string(),
+            allowed_mount_roots: vec![root.to_path_buf()],
             ip_wait_seconds: 180,
             secret_patterns: crate::config::split_patterns(crate::config::DEFAULT_SECRET_PATTERNS),
             secret_policy: crate::config::SecretPolicy::Deny,
             secret_scan_depth: 4,
             ssh_config_sync: false,
-            state_dir: state_dir.clone(),
+            state_dir: state_dir.to_path_buf(),
             oauth_raw: std::collections::BTreeMap::new(),
-        };
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn add_rejects_alias_bound_to_another_host() {
+        // never std::env::temp_dir(): macOS canonicalizes it into a system zone
+        let base = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        let dir =
+            crate::testutil::TempDir::new(&Path::new(&base).join("Dev"), "vmcrate-mounts-alias");
+        let a = dir.join("projA");
+        let b = dir.join("projB");
+        let state_dir = dir.join("state");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let cfg = mount_config(dir.path(), &state_dir);
         let state = State::new(&state_dir);
         add_mount(&cfg, &state, "vm", a.to_str().unwrap(), Some("work"), "").unwrap();
         // same host + same alias is an update, not a conflict
@@ -293,5 +298,59 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("already used by"), "{err}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_mount_add_preserves_existing_bookkeeping() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "vmcrate-mount-alias-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let host = dir.join("work");
+        fs::create_dir(&host).unwrap();
+        let state = State::new(&dir);
+        security::require_no_unverified_stored_mounts(&state, "vm").unwrap();
+        let ledger = state.mounts_file("vm");
+        let before = b"fixture\twork\tro\n";
+        fs::write(&ledger, before).unwrap();
+        let stored = security::require_no_unverified_stored_mounts(&state, "vm").unwrap_err();
+        assert_eq!(
+            stored.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::Unsupported
+        );
+        security::require_no_unverified_stored_mounts(&state, "fresh").unwrap();
+        let alias = security::require_no_unverified_stored_mounts(&state, "NUL").unwrap_err();
+        assert_eq!(
+            alias.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::Unsupported
+        );
+        let cfg = mount_config(&dir, &dir);
+        let error = add_mount(
+            &cfg,
+            &state,
+            "vm",
+            host.to_str().unwrap(),
+            Some("work"),
+            "sanitize,force",
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::Unsupported
+        );
+        assert_eq!(fs::read(&ledger).unwrap(), before);
+        assert_eq!(fs::read_dir(&host).unwrap().count(), 0);
+        fs::remove_file(ledger).unwrap();
+        fs::remove_dir(host).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 }
