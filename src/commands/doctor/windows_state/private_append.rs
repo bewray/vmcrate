@@ -11,14 +11,11 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::IO::OVERLAPPED;
 
-const MAX_LOG_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_LINE_BYTES: usize = 16 * 1024;
-
-#[derive(Clone, Copy)]
-enum LogLeaf {
-    Audit,
-    Events,
-}
+#[path = "private_append_flow.rs"]
+mod flow;
+use flow::{
+    AppendError, AppendIo, AppendStage, CompleteLine, LogLeaf, MAX_LOG_BYTES, append_locked,
+};
 
 impl LogLeaf {
     fn name(self) -> &'static str {
@@ -34,52 +31,9 @@ impl LogLeaf {
     }
 }
 
-struct CompleteLine<'line>(&'line [u8]);
-
-impl<'line> CompleteLine<'line> {
-    fn check(bytes: &'line [u8]) -> io::Result<Self> {
-        if !(2..=MAX_LINE_BYTES).contains(&bytes.len())
-            || bytes.last() != Some(&b'\n')
-            || bytes[..bytes.len() - 1]
-                .iter()
-                .any(|b| matches!(b, b'\0' | b'\r' | b'\n'))
-            || std::str::from_utf8(bytes).is_err()
-        {
-            return Err(unsupported("expected one bounded UTF-8 log line"));
-        }
-        Ok(Self(bytes))
-    }
-
-    fn expected_len(&self, before: u64) -> io::Result<u64> {
-        before
-            .checked_add(self.0.len() as u64)
-            .filter(|&len| len <= MAX_LOG_BYTES)
-            .ok_or_else(|| unsupported("private log size limit reached; no rotation"))
-    }
-}
-
 struct PrivateLogs<'borrow, 'root> {
     checked: &'borrow PrivateLogsDirectory<'root>,
 }
-
-#[derive(Debug)]
-enum AppendError {
-    Refused(io::Error),
-    UnverifiedAfterWrite(io::Error),
-}
-
-impl std::fmt::Display for AppendError {
-    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Refused(error) => write!(out, "no log append issued: {error}"),
-            Self::UnverifiedAfterWrite(error) => {
-                write!(out, "log append unverified; preserve bytes: {error}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for AppendError {}
 
 struct ExclusiveAppendFile(File);
 
@@ -122,74 +76,70 @@ impl Drop for ExclusiveAppendFile {
     }
 }
 
+struct LockedLogIo<'file, 'borrow, 'root> {
+    logs: &'file PrivateLogs<'borrow, 'root>,
+    file: ExclusiveAppendFile,
+    leaf: LogLeaf,
+    user: &'file ProcessUser,
+    identity: &'file DirectoryIdentity,
+}
+
+impl AppendIo for LockedLogIo<'_, '_, '_> {
+    fn prove_same_file(&mut self, length: u64) -> io::Result<bool> {
+        Ok(self
+            .logs
+            .prove_file(self.leaf, &self.file.0, self.user, length)?
+            == *self.identity)
+    }
+
+    fn read_exact_at(&mut self, offset: u64, bytes: &mut [u8]) -> io::Result<()> {
+        self.file.0.seek(SeekFrom::Start(offset))?;
+        self.file.0.read_exact(bytes)
+    }
+
+    fn append_once(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        // No FILE_WRITE_DATA on this handle; the kernel only appends.
+        self.file.0.write(bytes)
+    }
+
+    fn flush_file(&mut self) -> io::Result<()> {
+        flush_file(&self.file.0)
+    }
+}
+
 impl PrivateLogs<'_, '_> {
     fn append(&self, leaf: LogLeaf, bytes: &[u8]) -> Result<DirectoryIdentity, AppendError> {
-        let line = CompleteLine::check(bytes).map_err(AppendError::Refused)?;
-        let user = process_user().map_err(AppendError::Refused)?;
+        let refused = |stage, error: io::Error| AppendError::refused_io(leaf, stage, &error);
+        let line = CompleteLine::check(leaf, bytes)?;
+        let user =
+            process_user().map_err(|error| refused(AppendStage::VerifyProcessOwner, error))?;
         let directory = self
             .checked_directory(&user)
-            .map_err(AppendError::Refused)?;
-        let file = open_append_only(directory, leaf).map_err(AppendError::Refused)?;
-        let opened_length = file.metadata().map_err(AppendError::Refused)?.len();
+            .map_err(|error| refused(AppendStage::VerifyDirectory, error))?;
+        let file = open_append_only(directory, leaf)
+            .map_err(|error| refused(AppendStage::OpenExisting, error))?;
+        let opened_length = file
+            .metadata()
+            .map_err(|error| refused(AppendStage::ReadInitialLength, error))?
+            .len();
         let identity = self
             .prove_file(leaf, &file, &user, opened_length)
-            .map_err(AppendError::Refused)?;
-        let mut locked = ExclusiveAppendFile::lock(file).map_err(AppendError::Refused)?;
-        let before = locked.0.metadata().map_err(AppendError::Refused)?.len();
-        let expected = line.expected_len(before).map_err(AppendError::Refused)?;
-        let current = self
-            .prove_file(leaf, &locked.0, &user, before)
-            .map_err(AppendError::Refused)?;
-        if current != identity {
-            return Err(AppendError::Refused(unsupported(
-                "log identity changed before append",
-            )));
-        }
-        if before != 0 {
-            let mut last = [0];
-            locked
-                .0
-                .seek(SeekFrom::Start(before - 1))
-                .map_err(AppendError::Refused)?;
-            locked
-                .0
-                .read_exact(&mut last)
-                .map_err(AppendError::Refused)?;
-            if last[0] != b'\n' {
-                return Err(AppendError::Refused(unsupported(
-                    "last log line not complete",
-                )));
-            }
-        }
-        // No FILE_WRITE_DATA on this handle; the kernel only appends.
-        // On any I/O failure preserve the file; there is no truncate/retry.
-        let written = locked
+            .map_err(|error| refused(AppendStage::VerifyOpenedFile, error))?;
+        let locked = ExclusiveAppendFile::lock(file)
+            .map_err(|error| refused(AppendStage::LockFile, error))?;
+        let before = locked
             .0
-            .write(line.0)
-            .map_err(AppendError::UnverifiedAfterWrite)?;
-        if written != line.0.len() {
-            return Err(AppendError::UnverifiedAfterWrite(io::Error::other(
-                "short append; preserve bytes and do not retry",
-            )));
-        }
-        flush_file(&locked.0).map_err(AppendError::UnverifiedAfterWrite)?;
-        let after = self
-            .prove_file(leaf, &locked.0, &user, expected)
-            .map_err(AppendError::UnverifiedAfterWrite)?;
-        let mut tail = vec![0; line.0.len()];
-        locked
-            .0
-            .seek(SeekFrom::Start(before))
-            .map_err(AppendError::UnverifiedAfterWrite)?;
-        locked
-            .0
-            .read_exact(&mut tail)
-            .map_err(AppendError::UnverifiedAfterWrite)?;
-        if after != identity || tail != line.0 {
-            return Err(AppendError::UnverifiedAfterWrite(unsupported(
-                "log append readback not exact",
-            )));
-        }
+            .metadata()
+            .map_err(|error| refused(AppendStage::ReadLockedLength, error))?
+            .len();
+        let mut io = LockedLogIo {
+            logs: self,
+            file: locked,
+            leaf,
+            user: &user,
+            identity: &identity,
+        };
+        append_locked(leaf, &mut io, before, line)?;
         Ok(identity)
     }
 
@@ -291,26 +241,6 @@ fn open_append_only(directory: &HeldDirectory, leaf: LogLeaf) -> io::Result<File
     Ok(file)
 }
 
-#[test]
-fn private_log_line_and_growth_bounds_are_exact() {
-    for invalid in [
-        b"".as_slice(),
-        b"\n",
-        b"a",
-        b"a\nb\n",
-        b"a\r\n",
-        b"\0\n",
-        b"\xff\n",
-    ] {
-        assert!(CompleteLine::check(invalid).is_err());
-    }
-    assert!(CompleteLine::check(&vec![b'a'; MAX_LINE_BYTES + 1]).is_err());
-    let line = CompleteLine::check(b"value\n").unwrap();
-    assert_eq!(line.expected_len(MAX_LOG_BYTES - 6).unwrap(), MAX_LOG_BYTES);
-    assert!(line.expected_len(MAX_LOG_BYTES - 5).is_err());
-    assert!(line.expected_len(u64::MAX).is_err());
-}
-
 fn copy_identity(id: &DirectoryIdentity) -> DirectoryIdentity {
     DirectoryIdentity {
         volume_serial: id.volume_serial,
@@ -327,7 +257,11 @@ pub(super) fn verify_native_append_fixture(
     let events = LogLeaf::Events;
     assert!(matches!(
         logs.append(audit, b"missing\n"),
-        Err(AppendError::Refused(_))
+        Err(AppendError {
+            status: flow::AppendStatus::RefusedBeforeWrite,
+            stage: AppendStage::OpenExisting,
+            ..
+        })
     ));
     // Newly created files inside the pre-existing private diagnostic logs
     // directory. Production append can neither create nor open arbitrary names.
@@ -340,7 +274,11 @@ pub(super) fn verify_native_append_fixture(
 
     assert!(matches!(
         logs.append(audit, b"not a complete line"),
-        Err(AppendError::Refused(_))
+        Err(AppendError {
+            status: flow::AppendStatus::RefusedBeforeWrite,
+            stage: AppendStage::ValidateRecord,
+            ..
+        })
     ));
     assert_eq!(logs.append(audit, b"after\n")?, audit_id);
     assert_eq!(logs.append(events, b"{\"fixture\":true}\n")?, events_id);
@@ -355,7 +293,11 @@ pub(super) fn verify_native_append_fixture(
     // exclusively open, without seeking, writing, or replacing anything.
     assert!(matches!(
         logs.append(audit, b"never appended\n"),
-        Err(AppendError::Refused(_))
+        Err(AppendError {
+            status: flow::AppendStatus::RefusedBeforeWrite,
+            stage: AppendStage::OpenExisting,
+            ..
+        })
     ));
     drop(audit_observation);
     assert_eq!(logs.append(audit, b"after release\n")?, audit_id);
