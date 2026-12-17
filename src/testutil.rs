@@ -74,12 +74,16 @@ mod tests {
     #[test]
     fn temp_dir_creates_and_removes() {
         let root = std::env::temp_dir();
-        let dir = TempDir::new(&root, "selfcheck");
-        let probe = dir.path().join("probe.txt");
-        fs::write(&probe, "x").unwrap();
-        assert!(probe.is_file());
-        let path = dir.path().to_path_buf();
-        drop(dir);
-        assert!(!path.exists(), "the temp dir must be removed on drop");
+        for dir in [
+            TempDir::new(&root, "selfcheck"),
+            TempDir::new_exclusive(&root, "selfcheck-exclusive"),
+        ] {
+            let probe = dir.path().join("probe.txt");
+            fs::write(&probe, "x").unwrap();
+            assert!(probe.is_file());
+            let path = dir.path().to_path_buf();
+            drop(dir);
+            assert!(!path.exists(), "the temp dir must be removed on drop");
+        }
     }
 }
