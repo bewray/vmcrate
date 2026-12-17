@@ -55,6 +55,13 @@ pub fn print_state_root(path: &std::path::Path) -> i32 {
     code
 }
 
+#[cfg(any(windows, test))]
+#[path = "doctor/windows_state/prepare_record_flow.rs"]
+mod prepare_record_flow;
+
+#[cfg(windows)]
+use prepare_record_flow::{RecordOutcome, RecordStage};
+
 #[cfg(windows)]
 enum StatePreparation {
     Existing,
@@ -70,20 +77,10 @@ enum StatePreparation {
 
 #[cfg(windows)]
 enum StateRecord {
-    Confirmed,
     RefusedBeforeCreate,
     Collision,
-    Unverified(RecordStage),
-}
-
-#[cfg(windows)]
-enum RecordStage {
-    Create,
-    VerifyEmpty,
-    Write,
-    Flush,
-    VerifyWritten,
-    ReadBack,
+    UnverifiedCreate,
+    Created(RecordOutcome),
 }
 
 #[cfg(windows)]
@@ -91,12 +88,12 @@ impl StateRecord {
     fn status(&self) -> (&'static str, i32) {
         use RecordStage::*;
         match self {
-            Self::Confirmed => ("created_flushed_and_readback", 0),
+            Self::Created(RecordOutcome::Confirmed) => ("created_flushed_and_readback", 0),
             Self::RefusedBeforeCreate => ("refused_before_create", 1),
             Self::Collision => ("collision_no_retry", 1),
-            Self::Unverified(stage) => (
+            Self::UnverifiedCreate => ("unverified_create_preserved", 1),
+            Self::Created(RecordOutcome::Unverified(stage)) => (
                 match stage {
-                    Create => "unverified_create_preserved",
                     VerifyEmpty => "unverified_empty_proof_preserved",
                     Write => "unverified_write_preserved",
                     Flush => "unverified_flush_preserved",

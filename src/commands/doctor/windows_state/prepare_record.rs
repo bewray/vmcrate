@@ -1,6 +1,7 @@
 //! One explicit Windows preparation receipt. This is not application logging;
 //! the fixed entry is never opened, adopted, repaired, rotated, or replaced.
 
+use super::super::super::prepare_record_flow::RecordOutcome;
 use super::*;
 use file_evidence::{flush_file, regular_single_link_identity};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -8,9 +9,16 @@ use windows_sys::Wdk::Storage::FileSystem::FILE_NON_DIRECTORY_FILE;
 use windows_sys::Win32::Storage::FileSystem::{FILE_APPEND_DATA, FILE_GENERIC_READ};
 
 const NAME: &str = "state-prepare.v1.jsonl";
-const RECORD: &[u8] = b"{\"schema\":1,\"event\":\"private_logs_prepared\"}\n";
-
 pub(super) fn create(logs: &PrivateLogsDirectory<'_>) -> StateRecord {
+    create_and_finish(logs, |mut io| finish(&mut io))
+}
+
+/// The OS authority and all checks up to acquisition are independent of
+/// the post-create collaborator. The normal caller uses only NativeReceipt.
+fn create_and_finish(
+    logs: &PrivateLogsDirectory<'_>,
+    finish_created: impl FnOnce(NativeReceipt<'_, '_>) -> RecordOutcome,
+) -> StateRecord {
     let owner = match process_user() {
         Ok(user) => user,
         Err(_) => return StateRecord::RefusedBeforeCreate,
@@ -26,44 +34,52 @@ pub(super) fn create(logs: &PrivateLogsDirectory<'_>) -> StateRecord {
         return StateRecord::RefusedBeforeCreate;
     }
 
-    let mut file = match create_relative_receipt(directory, &descriptor) {
+    let file = match create_relative_receipt(directory, &descriptor) {
         Ok(file) => file,
         Err(status) => return status,
     };
-    let id = match prove(&file, logs, &log_name, &owner, 0) {
-        Ok(id) => id,
-        Err(_) => return StateRecord::Unverified(RecordStage::VerifyEmpty),
-    };
+    StateRecord::Created(finish_created(NativeReceipt {
+        file,
+        logs,
+        log_name,
+        owner,
+    }))
+}
 
-    // ShareAccess=0 and this handle created a new file exclusively. No
-    // FILE_WRITE_DATA: one kernel append only, not a replace or offset write.
-    // On any short request or failure preserve the file as-is; do not retry.
-    if !file
-        .write(RECORD)
-        .is_ok_and(|written| written == RECORD.len())
-    {
-        return StateRecord::Unverified(RecordStage::Write);
+struct NativeReceipt<'logs, 'root> {
+    file: File,
+    logs: &'logs PrivateLogsDirectory<'root>,
+    log_name: ChildName,
+    owner: ProcessUser,
+}
+
+impl ReceiptIo for NativeReceipt<'_, '_> {
+    type Identity = DirectoryIdentity;
+
+    fn prove(&mut self, expected_len: u64) -> io::Result<DirectoryIdentity> {
+        prove(
+            &self.file,
+            self.logs,
+            &self.log_name,
+            &self.owner,
+            expected_len,
+        )
     }
-    if flush_file(&file).is_err() {
-        return StateRecord::Unverified(RecordStage::Flush);
+
+    fn write_once(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        // Fresh FILE_CREATE + ShareAccess=0. Without FILE_WRITE_DATA this
+        // live handle can append, never replace or write at an offset.
+        self.file.write(bytes)
     }
-    let proof = || prove(&file, logs, &log_name, &owner, RECORD.len() as u64);
-    if !proof().is_ok_and(|current| current == id) {
-        return StateRecord::Unverified(RecordStage::VerifyWritten);
+
+    fn flush(&mut self) -> io::Result<()> {
+        flush_file(&self.file)
     }
-    let mut readback = [0; RECORD.len()];
-    if file.seek(SeekFrom::Start(0)).is_err()
-        || file.read_exact(&mut readback).is_err()
-        || readback != RECORD
-    {
-        return StateRecord::Unverified(RecordStage::ReadBack);
+
+    fn read_back(&mut self, bytes: &mut [u8]) -> io::Result<()> {
+        self.file.seek(SeekFrom::Start(0))?;
+        self.file.read_exact(bytes)
     }
-    if !prove(&file, logs, &log_name, &owner, RECORD.len() as u64)
-        .is_ok_and(|current| current == id)
-    {
-        return StateRecord::Unverified(RecordStage::VerifyWritten);
-    }
-    StateRecord::Confirmed
 }
 
 fn prove(
@@ -145,24 +161,16 @@ fn create_relative_receipt(
         return Err(StateRecord::Collision);
     }
     if status < 0 || raw.is_null() || raw == INVALID_HANDLE_VALUE {
-        return Err(StateRecord::Unverified(RecordStage::Create));
+        return Err(StateRecord::UnverifiedCreate);
     }
     // SAFETY: nonnegative result transferred the owned live file handle.
     let file = unsafe { File::from_raw_handle(raw) };
     if status != STATUS_SUCCESS || info.Information != FILE_CREATED as usize {
-        return Err(StateRecord::Unverified(RecordStage::Create));
+        return Err(StateRecord::UnverifiedCreate);
     }
     Ok(file)
 }
 
-#[test]
-fn preparation_receipt_is_one_closed_fixed_json_line() {
-    assert!(NAME.is_ascii() && NAME.len() <= 64 && !NAME.contains(['/', '\\', ':']));
-    assert_eq!(RECORD.iter().filter(|&&byte| byte == b'\n').count(), 1,);
-    assert_eq!(RECORD.last(), Some(&b'\n'));
-    let value = serde_json::from_slice::<serde_json::Value>(RECORD).unwrap();
-    assert_eq!(
-        value,
-        serde_json::json!({"schema": 1, "event": "private_logs_prepared"})
-    );
-}
+#[cfg(test)]
+#[path = "prepare_record_production_fault_fixture.rs"]
+mod tests;

@@ -1,7 +1,8 @@
 //! Held Windows directory metadata proof and experimental explicit logs-only preparation.
 //! No authorization for default state I/O or future path reopens.
 
-use super::{RecordStage, StatePreparation, StateRecord, StateRootSnapshot};
+use super::prepare_record_flow::{ReceiptIo, finish};
+use super::{StatePreparation, StateRecord, StateRootSnapshot};
 
 // Not routed into normal state startup. Only explicit preparation uses writes.
 mod private_child;
