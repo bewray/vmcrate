@@ -2,6 +2,9 @@
 //! No startup routing, rename, delete, lock, or parent-directory durability.
 
 use super::*;
+
+#[path = "private_journal_io.rs"]
+mod private_journal_io;
 use std::io::Write;
 use windows_sys::Wdk::Storage::FileSystem::{FILE_NON_DIRECTORY_FILE, NtFlushBuffersFileEx};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -166,6 +169,16 @@ fn create_file_relative(
     name: &ChildName,
     descriptor: &SecurityDescriptor,
 ) -> Result<File, CreateRefusal> {
+    create_file_relative_with(parent, name, descriptor, 0, 0)
+}
+
+fn create_file_relative_with(
+    parent: &HeldDirectory,
+    name: &ChildName,
+    descriptor: &SecurityDescriptor,
+    extra_access: u32,
+    share: u32,
+) -> Result<File, CreateRefusal> {
     let mut wide = name.0.0.clone();
     let len = (wide.len() * size_of::<u16>()) as u16;
     let name = UNICODE_STRING {
@@ -184,17 +197,17 @@ fn create_file_relative(
     let mut raw = null_mut();
     let mut info = IO_STATUS_BLOCK::default();
     // SAFETY: the live held parent, bounded single name, explicit ACL and
-    // writable outputs survive the synchronous request. No share grants,
-    // delete access, existing-file disposition or fallback open.
+    // writable outputs survive the synchronous request. Only explicit sharing;
+    // never delete access, existing-file disposition or fallback open.
     let status = unsafe {
         NtCreateFile(
             &mut raw,
-            FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
+            FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE | extra_access,
             &attributes,
             &mut info,
             null(),
             FILE_ATTRIBUTE_NORMAL,
-            0,
+            share,
             FILE_CREATE,
             FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
             null(),
@@ -320,6 +333,7 @@ pub(super) fn verify_native_file_fixture(
         .take((MAX_PRIVATE_PAYLOAD + 1) as u64)
         .read_to_end(&mut bytes)?;
     assert_eq!(bytes, payload);
+    private_journal_io::verify_native_journal(&parent)?;
 
     Ok(())
 }

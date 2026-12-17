@@ -7,14 +7,14 @@
 
 use sha2::{Digest, Sha256};
 
-const SLOT_BYTES: usize = 64 * 1024;
+pub(crate) const SLOT_BYTES: usize = 64 * 1024;
 const MAGIC: &[u8; 8] = b"BWRAYJ01";
 const META_BYTES: usize = 20;
 const HEADER_BYTES: usize = META_BYTES + 32;
 const MAX_PAYLOAD: usize = SLOT_BYTES - HEADER_BYTES;
 
 #[derive(Debug, PartialEq, Eq)]
-enum JournalError {
+pub(crate) enum JournalError {
     BadLength,
     TooLarge,
     ZeroSequence,
@@ -26,8 +26,8 @@ enum JournalError {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct Record<'a> {
-    seq: u64,
+pub(crate) struct Record<'a> {
+    pub(crate) seq: u64,
     payload: &'a [u8],
 }
 
@@ -90,7 +90,7 @@ fn encode(seq: u64, payload: &[u8]) -> Result<Vec<u8>, JournalError> {
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-enum Side {
+pub(crate) enum Side {
     A,
     B,
 }
@@ -105,7 +105,7 @@ impl Side {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Selection<'a> {
+pub(crate) enum Selection<'a> {
     Uninitialized,
     Verified {
         side: Side,
@@ -117,7 +117,7 @@ enum Selection<'a> {
 /// Return the only defensible complete record. An invalid peer is surfaced
 /// explicitly; this does not prove that the selected record was last ACKed.
 /// No valid record plus any invalid slot is never considered a fresh journal.
-fn select<'a>(a: &'a [u8], b: &'a [u8]) -> Result<Selection<'a>, JournalError> {
+pub(crate) fn select<'a>(a: &'a [u8], b: &'a [u8]) -> Result<Selection<'a>, JournalError> {
     use Selection::{Uninitialized, Verified};
     use Slot::{Complete, Invalid, Vacant};
     match (decode(a), decode(b)) {
@@ -154,7 +154,7 @@ fn select<'a>(a: &'a [u8], b: &'a [u8]) -> Result<Selection<'a>, JournalError> {
     }
 }
 
-struct WritePlan {
+pub(crate) struct WritePlan {
     side: Side,
     seq: u64,
     bytes: Vec<u8>,
@@ -164,7 +164,7 @@ struct WritePlan {
 /// their full configured length before this planner will allocate a record.
 /// A durable holder/recovery policy must explicitly resolve an invalid peer
 /// before permitting more writes; select() alone only reports read evidence.
-fn prepare(a: &[u8], b: &[u8], payload: &[u8]) -> Result<WritePlan, JournalError> {
+pub(crate) fn prepare(a: &[u8], b: &[u8], payload: &[u8]) -> Result<WritePlan, JournalError> {
     if a.len() != SLOT_BYTES || b.len() != SLOT_BYTES {
         return Err(JournalError::BadLength);
     }
@@ -195,7 +195,7 @@ enum ObservedWrite {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Confirmation {
+pub(crate) enum Confirmation {
     Unconfirmed,
     ExactReadbackAfterFlush { seq: u64 },
 }
@@ -207,6 +207,103 @@ fn confirm(plan: &WritePlan, side: Side, readback: &[u8], observed: ObservedWrit
         Confirmation::ExactReadbackAfterFlush { seq: plan.seq }
     } else {
         Confirmation::Unconfirmed
+    }
+}
+
+pub(crate) trait JournalEffects {
+    fn write_slot(&mut self, offset: u64, bytes: &[u8]) -> std::io::Result<()>;
+    fn flush_file(&mut self) -> std::io::Result<()>;
+    fn read_slot(&mut self, offset: u64, bytes: &mut [u8]) -> std::io::Result<()>;
+}
+
+impl Side {
+    fn offset(self) -> u64 {
+        match self {
+            Self::A => 0,
+            Self::B => SLOT_BYTES as u64,
+        }
+    }
+}
+
+pub(crate) fn apply_plan(
+    plan: &WritePlan,
+    effects: &mut impl JournalEffects,
+) -> std::io::Result<Confirmation> {
+    let mut readback = vec![0; SLOT_BYTES];
+    let offset = plan.side.offset();
+    effects.write_slot(offset, &plan.bytes)?;
+    effects.flush_file()?;
+    effects.read_slot(offset, &mut readback)?;
+    Ok(confirm(
+        plan,
+        plan.side,
+        &readback,
+        ObservedWrite::FlushAcknowledged,
+    ))
+}
+
+#[test]
+fn journal_effects_use_one_fixed_slot_and_never_ack_failed_or_mismatched_updates() {
+    struct Fake {
+        events: Vec<&'static str>,
+        bytes: Vec<u8>,
+        fault: &'static str,
+    }
+
+    impl JournalEffects for Fake {
+        fn write_slot(&mut self, offset: u64, bytes: &[u8]) -> std::io::Result<()> {
+            assert_eq!(offset, SLOT_BYTES as u64);
+            self.events.push("write");
+            if self.fault == "write" {
+                return Err(std::io::Error::other("write fault"));
+            }
+            self.bytes = bytes.to_vec();
+            Ok(())
+        }
+
+        fn flush_file(&mut self) -> std::io::Result<()> {
+            self.events.push("flush");
+            if self.fault == "flush" {
+                return Err(std::io::Error::other("flush fault"));
+            }
+            Ok(())
+        }
+
+        fn read_slot(&mut self, offset: u64, bytes: &mut [u8]) -> std::io::Result<()> {
+            assert_eq!(offset, SLOT_BYTES as u64);
+            self.events.push("read");
+            bytes.copy_from_slice(&self.bytes);
+            if self.fault == "readback" {
+                bytes[HEADER_BYTES] ^= 1;
+            }
+            Ok(())
+        }
+    }
+
+    let vacant = vec![0; SLOT_BYTES];
+    let prior = encode(1, b"before").unwrap();
+    let plan = prepare(&prior, &vacant, b"after").unwrap();
+    for (fault, expected) in [
+        ("write", &["write"][..]),
+        ("flush", &["write", "flush"][..]),
+        ("readback", &["write", "flush", "read"][..]),
+        ("none", &["write", "flush", "read"][..]),
+    ] {
+        let mut fake = Fake {
+            events: Vec::new(),
+            bytes: Vec::new(),
+            fault,
+        };
+        let confirmation = apply_plan(&plan, &mut fake);
+        assert_eq!(fake.events, expected, "{fault}");
+        match fault {
+            "none" => assert_eq!(
+                confirmation.unwrap(),
+                Confirmation::ExactReadbackAfterFlush { seq: 2 }
+            ),
+            "readback" => assert_eq!(confirmation.unwrap(), Confirmation::Unconfirmed),
+            _ => assert!(confirmation.is_err()),
+        }
     }
 }
 
