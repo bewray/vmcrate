@@ -345,11 +345,18 @@ pub fn host_label() -> &'static str {
 mod tests {
     use super::*;
     fn test_cfg() -> Config {
+        // Profile metadata tests do not require a live host PowerShell probe.
+        // The current test executable is a file, so a child below it cannot
+        // exist; the slash keeps the executable lookup off PATH.
+        let absent_powershell = format!(
+            "{}/powershell.exe",
+            std::env::current_exe().unwrap().display()
+        );
         Config {
             tart_bin: "tart".into(),
             vetu_bin: "vetu".into(),
             micro_bin: String::new(),
-            hyperv_powershell: String::new(),
+            hyperv_powershell: absent_powershell,
             hyperv_vmconnect: String::new(),
             backend: BackendKind::Tart,
             locale: crate::i18n::Locale::default(),

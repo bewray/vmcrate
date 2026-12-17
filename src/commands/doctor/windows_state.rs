@@ -113,6 +113,19 @@ enum DirectoryName<'a> {
 }
 
 fn open_directory(target: DirectoryName<'_>, access: u32) -> io::Result<HeldDirectory> {
+    open_directory_observed(target, access)?.ok_or_else(|| {
+        io::Error::from_raw_os_error(windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND as i32)
+    })
+}
+
+/// Only an exact absent leaf from NtCreateFile is None. A subsequent
+/// metadata, volume, identity or ACL failure can never stand in for absence.
+fn open_directory_observed(
+    target: DirectoryName<'_>,
+    access: u32,
+) -> io::Result<Option<HeldDirectory>> {
+    let relative = matches!(&target, DirectoryName::Child { .. });
+
     let (root, mut wide, open_options) = match target {
         // A relative request has only this final component. Even if a
         // filesystem returns a handle for a reparse point, open the point
@@ -161,6 +174,12 @@ fn open_directory(target: DirectoryName<'_>, access: u32) -> io::Result<HeldDire
             0,
         )
     };
+    if relative
+        && status == windows_sys::Win32::Foundation::STATUS_OBJECT_NAME_NOT_FOUND
+        && opened.is_null()
+    {
+        return Ok(None);
+    }
     if status < 0 {
         // SAFETY: this is a value-only NTSTATUS translation.
         return Err(io::Error::from_raw_os_error(unsafe {
@@ -175,7 +194,7 @@ fn open_directory(target: DirectoryName<'_>, access: u32) -> io::Result<HeldDire
     if status != STATUS_SUCCESS || io_status.Information != FILE_OPENED as usize {
         return Err(io::Error::other("unverified native directory open result"));
     }
-    ordinary_ntfs_directory_handle(opened)
+    ordinary_ntfs_directory_handle(opened).map(Some)
 }
 
 fn is_ordinary_directory(file: &File) -> io::Result<bool> {

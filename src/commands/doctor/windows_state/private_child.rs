@@ -149,9 +149,32 @@ struct PrivateParentForCreate {
     checked: VerifiedPrivateDirectory,
 }
 
-struct CreatedPrivateChild<'parent> {
+struct HeldPrivateChild<'parent> {
     directory: HeldDirectory,
     _parent: &'parent PrivateParentForCreate,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum LogOrigin {
+    Existing,
+    Created,
+}
+
+struct PrivateLogsDirectory<'state> {
+    child: HeldPrivateChild<'state>,
+    origin: LogOrigin,
+}
+
+/// A denied lookup or an unverified existing target is not an invitation
+/// to write. The create closure runs only on exact absence of the leaf.
+fn open_or_create<T>(
+    open: impl FnOnce() -> io::Result<Option<T>>,
+    create: impl FnOnce() -> Result<T, CreateRefusal>,
+) -> Result<(T, LogOrigin), CreateRefusal> {
+    match open().map_err(CreateRefusal::BeforeRequest)? {
+        Some(verified) => Ok((verified, LogOrigin::Existing)),
+        None => create().map(|directory| (directory, LogOrigin::Created)),
+    }
 }
 
 impl PrivateParentForCreate {
@@ -185,7 +208,38 @@ impl PrivateParentForCreate {
         Ok(parent)
     }
 
-    fn create_child(&self, name: &ChildName) -> Result<CreatedPrivateChild<'_>, CreateRefusal> {
+    /// Fixed application log child of an already private state root.
+    /// The returned evidence borrows that root, not its path spelling.
+    fn open_or_create_logs(&self) -> Result<PrivateLogsDirectory<'_>, CreateRefusal> {
+        let name = ChildName::parse("logs").map_err(CreateRefusal::BeforeRequest)?;
+        let (child, origin) = self.open_private_child_or_create(&name)?;
+        Ok(PrivateLogsDirectory { child, origin })
+    }
+
+    fn open_private_child_or_create(
+        &self,
+        name: &ChildName,
+    ) -> Result<(HeldPrivateChild<'_>, LogOrigin), CreateRefusal> {
+        let user = process_user().map_err(CreateRefusal::BeforeRequest)?;
+        open_or_create(
+            || {
+                let parent = self.parent_still_private(&user)?;
+                let existing = open_directory_observed(
+                    DirectoryName::Child {
+                        parent,
+                        name: &name.0,
+                    },
+                    READ_CONTROL,
+                )?;
+                existing
+                    .map(|child| self.prove_child(name, child, &user))
+                    .transpose()
+            },
+            || self.create_child(name),
+        )
+    }
+
+    fn create_child(&self, name: &ChildName) -> Result<HeldPrivateChild<'_>, CreateRefusal> {
         let user = process_user().map_err(CreateRefusal::BeforeRequest)?;
         let descriptor = owner_only_descriptor(&user).map_err(CreateRefusal::BeforeRequest)?;
         let parent = self
@@ -201,7 +255,7 @@ impl PrivateParentForCreate {
         name: &ChildName,
         directory: HeldDirectory,
         user: &ProcessUser,
-    ) -> io::Result<CreatedPrivateChild<'_>> {
+    ) -> io::Result<HeldPrivateChild<'_>> {
         let parent = self.parent_still_private(user)?;
         let walk = &self.checked.walk;
         let root_guid = held_name(&walk.directories[0], VOLUME_NAME_GUID)?;
@@ -220,11 +274,11 @@ impl PrivateParentForCreate {
             || directory_identity(&directory.handle)? != directory.identity
         {
             return Err(unsupported(
-                "new child's exact owner, location or identity was not proved",
+                "child's exact owner, location or identity was not proved",
             ));
         }
         self.parent_still_private(user)?;
-        Ok(CreatedPrivateChild {
+        Ok(HeldPrivateChild {
             directory,
             _parent: self,
         })
@@ -299,6 +353,55 @@ fn create_relative(
 }
 
 #[test]
+fn log_create_is_only_selected_on_exact_absence_and_never_retries() {
+    use std::cell::Cell;
+
+    let calls = Cell::new(0);
+    let no_create = || {
+        calls.set(calls.get() + 1);
+        Ok(9)
+    };
+    assert_eq!(
+        open_or_create(|| Ok(Some(7)), no_create).unwrap(),
+        (7, LogOrigin::Existing)
+    );
+    assert!(matches!(
+        open_or_create(
+            || Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied")),
+            no_create
+        ),
+        Err(CreateRefusal::BeforeRequest(_))
+    ));
+    // Even a later metadata query reporting NotFound is not exact absence.
+    assert!(matches!(
+        open_or_create(
+            || Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "metadata unavailable"
+            )),
+            no_create
+        ),
+        Err(CreateRefusal::BeforeRequest(_))
+    ));
+    assert_eq!(calls.get(), 0);
+    assert_eq!(
+        open_or_create(|| Ok(None), no_create).unwrap(),
+        (9, LogOrigin::Created)
+    );
+    assert!(matches!(
+        open_or_create::<()>(
+            || Ok(None),
+            || {
+                calls.set(calls.get() + 1);
+                Err(CreateRefusal::AlreadyExists)
+            }
+        ),
+        Err(CreateRefusal::AlreadyExists)
+    ));
+    assert_eq!(calls.get(), 2);
+}
+
+#[test]
 fn private_child_names_reject_aliases_before_io() {
     assert!(ChildName::parse("leaf-01_new").is_ok());
     for name in [
@@ -345,6 +448,15 @@ fn native_private_child_creation_is_exclusive_and_never_adopts_unknown_evidence(
         fixture.identity
     );
 
+    let first = parent.open_or_create_logs()?;
+    assert_eq!(first.origin, LogOrigin::Created);
+    let reopened = parent.open_or_create_logs()?;
+    assert_eq!(reopened.origin, LogOrigin::Existing);
+    assert_eq!(
+        reopened.child.directory.identity,
+        first.child.directory.identity
+    );
+
     let child_name = ChildName::parse("created-child")?;
     let child = parent.create_child(&child_name)?;
     assert!(matches!(
@@ -375,6 +487,23 @@ fn native_private_child_creation_is_exclusive_and_never_adopts_unknown_evidence(
         Err(SnapshotError::AdditionalAccess)
     );
     assert!(PrivateParentForCreate::open(&fixture_path.join("shared-parent")).is_err());
+    assert!(matches!(
+        parent.open_private_child_or_create(&shared_name),
+        Err(CreateRefusal::BeforeRequest(_))
+    ));
+    let shared_after = open_directory(
+        DirectoryName::Child {
+            parent: &fixture,
+            name: &shared_name.0,
+        },
+        READ_CONTROL,
+    )?;
+    assert_eq!(shared_after.identity, shared.identity);
+    assert_eq!(
+        private_snapshot(&shared_after, &user),
+        Err(SnapshotError::AdditionalAccess)
+    );
+
     assert!(
         !fixture_path
             .join("shared-parent/created-child")
