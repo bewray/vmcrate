@@ -57,3 +57,6 @@ pub(crate) mod sshconfig;
 
 #[cfg(test)]
 pub(crate) mod testutil;
+
+#[cfg(test)]
+mod windows_private_journal;
