@@ -156,7 +156,7 @@ def execute(kind):
         # Only the single diagnostic emits a successful test's payload.
         # Its stdout is recorded by invoke() just like every other raw log.
         if kind == "test" and scope["target"] == JOURNAL_TARGET and tests == [JOURNAL_PROBE]:
-            arguments.append("--nocapture")
+            arguments.append("--show-output")
         output, process = invoke(
             scope["executable"], [*arguments, *tests], scope["id"], 75
         )

@@ -19,6 +19,15 @@ class OutcomeTests(unittest.TestCase):
             {"state::first": "ok", "state::second": "FAILED"},
         )
 
+    def test_includes_captured_success_probe_without_relocating_its_outcome(self):
+        probe = "journal_directory_open_and_flush_are_distinct_observations"
+        output = (
+            f"running 1 test\ntest {probe} ... ok\nsuccesses:\n"
+            f"---- {probe} stdout ----\nVMCRATE_WINDOWS_JOURNAL_PROBE {{}}\n"
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+        )
+        self.assertEqual(outcomes(output, [probe]), {probe: "ok"})
+
     def test_refuses_duplicate_missing_or_unplanned_names(self):
         for second in ("state::first", "state::unplanned"):
             with self.subTest(second=second):
