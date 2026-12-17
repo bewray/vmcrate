@@ -49,6 +49,9 @@ fn execute_command(cmd: cli::Cmd, verbose: u8, quiet: bool) -> anyhow::Result<i3
         }
         other => other,
     };
+    if matches!(&cmd, cli::Cmd::Oauth { .. }) {
+        commands::oauth::require_private_host_storage()?;
+    }
     let read_only_plan = matches!(&cmd, cli::Cmd::Run { plan: true, .. });
     let ctx = if read_only_plan {
         ctx::Ctx::from_env_read_only()?
@@ -116,6 +119,23 @@ mod tests {
     use vmcrate::cli::Cli;
     #[cfg(not(windows))]
     use vmcrate::cli::Cmd;
+
+    #[cfg(not(unix))]
+    #[test]
+    fn oauth_dispatch_refuses_before_context_startup() {
+        for args in [
+            vec!["vmcrate", "oauth", "demo"],
+            vec!["vmcrate", "oauth", "demo", "login", "fake-provider"],
+            vec!["vmcrate", "oauth", "demo", "logout", "fake-provider"],
+        ] {
+            let command = Cli::try_parse_from(args).unwrap();
+            let error = super::execute_command(command.cmd, 0, true).unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                std::io::ErrorKind::Unsupported
+            );
+        }
+    }
 
     #[test]
     fn doctor_requires_exactly_one_scope() {

@@ -17,8 +17,11 @@ use crate::ui;
 use anyhow::Result;
 use std::net::TcpListener;
 
+pub use crate::oauth::require_private_host_storage;
+
 /// Manage OAuth authorization and access tokens for a VM.
 pub fn run(ctx: &Ctx, raw_name: &str, action: Option<OauthAction>) -> Result<i32> {
+    require_private_host_storage()?;
     let name = ctx.normalize_name(raw_name)?;
     ctx.state.require_vm(&name)?;
     match action.unwrap_or(OauthAction::List) {
@@ -35,18 +38,8 @@ fn token_key(provider: &str) -> String {
     format!("OAUTH_{}_TOKEN", provider.to_ascii_uppercase())
 }
 
-fn require_private_login_store() -> Result<()> {
-    // StoreLock's private host token storage is Unix-only. Refuse before
-    // opening the browser or exchanging a code that we cannot safely store.
-    anyhow::ensure!(
-        cfg!(unix),
-        "OAuth login is unsupported without private host token storage"
-    );
-    Ok(())
-}
-
 fn login(ctx: &Ctx, name: &str, provider_name: &str) -> Result<i32> {
-    require_private_login_store()?;
+    require_private_host_storage()?;
     let provider = ctx.cfg.oauth_provider(provider_name)?;
     let (verifier, challenge) = oauth::pkce_pair()?;
     let state = oauth::random_token()?;
@@ -285,7 +278,7 @@ mod tests {
 mod unsupported_host_tests {
     #[test]
     fn oauth_login_requires_private_host_storage() {
-        let error = super::require_private_login_store().unwrap_err();
+        let error = super::require_private_host_storage().unwrap_err();
         assert!(error.to_string().contains("private host token storage"));
     }
 }

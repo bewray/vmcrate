@@ -218,24 +218,89 @@ fn read_snapshot(state: &State, vm: &str, provider: &str) -> Result<Option<Token
     }
     let src =
         std::fs::read_to_string(&f).with_context(|| format!("cannot read {}", f.display()))?;
-    let token = TokenSet::from_json(&src)?;
-    let authorization_id = json_str_field(&src, "_vmcrate_authorization_id");
-    let version = json_num_field(&src, "_vmcrate_store_version");
-    let revision = json_num_field(&src, "_vmcrate_revision");
-    match (version, authorization_id, revision) {
-        (None, None, None) => Ok(Some(TokenSnapshot {
+    decode_snapshot(&src).map(Some)
+}
+
+const INVALID_METADATA: &str =
+    "corrupt OAuth token file: unsupported or invalid vmcrate generation metadata";
+
+fn present_metadata<'de, D, T>(reader: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    T::deserialize(reader).map(Some)
+}
+
+#[derive(serde::Deserialize)]
+struct StoredMetadata {
+    #[serde(
+        default,
+        deserialize_with = "present_metadata",
+        rename = "_vmcrate_store_version"
+    )]
+    version: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "present_metadata",
+        rename = "_vmcrate_authorization_id"
+    )]
+    authorization_id: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present_metadata",
+        rename = "_vmcrate_revision"
+    )]
+    revision: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "present_metadata",
+        rename = "_vmcrate_refresh_claim"
+    )]
+    refresh_claim: Option<String>,
+    #[serde(flatten)]
+    other_fields: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+/// Same decoder used by locked Unix reads and portable synthetic tests.
+/// Absent metadata is legacy; malformed or partial metadata is never legacy.
+fn decode_snapshot(src: &str) -> Result<TokenSnapshot> {
+    let token = TokenSet::from_json(src)?;
+    let fields: StoredMetadata =
+        serde_json::from_str(src).map_err(|_| anyhow::anyhow!(INVALID_METADATA))?;
+    if fields
+        .other_fields
+        .keys()
+        .any(|key| key.starts_with("_vmcrate_"))
+    {
+        bail!(INVALID_METADATA);
+    }
+    let valid_id = |id: &str| !id.is_empty() && !id.chars().any(char::is_control);
+    match (
+        fields.version,
+        fields.authorization_id,
+        fields.revision,
+        fields.refresh_claim,
+    ) {
+        (None, None, None, None) => Ok(TokenSnapshot {
             token,
             authorization_id: String::new(),
             revision: 0,
             refresh_claim: None,
-        })),
-        (Some(1), Some(id), Some(rev)) if !id.is_empty() && rev >= 0 => Ok(Some(TokenSnapshot {
-            token,
-            authorization_id: id,
-            revision: rev as u64,
-            refresh_claim: json_str_field(&src, "_vmcrate_refresh_claim"),
-        })),
-        _ => bail!("corrupt OAuth token file: unsupported or invalid vmcrate generation metadata"),
+        }),
+        (Some(1), Some(id), Some(revision), claim)
+            if revision <= i64::MAX as u64
+                && valid_id(&id)
+                && claim.as_deref().is_none_or(valid_id) =>
+        {
+            Ok(TokenSnapshot {
+                token,
+                authorization_id: id,
+                revision,
+                refresh_claim: claim,
+            })
+        }
+        _ => bail!(INVALID_METADATA),
     }
 }
 
@@ -265,16 +330,38 @@ fn new_authorization_id() -> Result<String> {
         .collect())
 }
 
+/// Refuse OAuth operations before touching config, the store, or a provider
+/// on hosts which cannot guarantee private token storage.
+pub fn require_private_host_storage() -> Result<()> {
+    if !cfg!(unix) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "OAuth is unsupported without private host token storage",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn lock_token_store(
+    state: &State,
+    vm: &str,
+    provider: &str,
+) -> Result<crate::store_lock::StoreLock> {
+    require_private_host_storage()?;
+    crate::store_lock::StoreLock::oauth(state, vm, provider)
+}
+
 /// The stored authorization for one VM/provider, if any.
 pub fn load(state: &State, vm: &str, provider: &str) -> Result<Option<TokenSet>> {
-    let _lock = crate::store_lock::StoreLock::oauth(state, vm, provider)?;
+    let _lock = lock_token_store(state, vm, provider)?;
     Ok(read_snapshot(state, vm, provider)?.map(|snapshot| snapshot.token))
 }
 
 /// Read and upgrade a legacy file to an authorization/revision envelope.
 /// The lock is released when the returned snapshot is dropped.
 pub fn snapshot(state: &State, vm: &str, provider: &str) -> Result<Option<TokenSnapshot>> {
-    let _lock = crate::store_lock::StoreLock::oauth(state, vm, provider)?;
+    let _lock = lock_token_store(state, vm, provider)?;
     let Some(mut snapshot) = read_snapshot(state, vm, provider)? else {
         return Ok(None);
     };
@@ -294,10 +381,17 @@ pub fn claim_refresh(
     provider: &str,
     expected: &TokenSnapshot,
 ) -> Result<TokenSnapshot> {
-    let _lock = crate::store_lock::StoreLock::oauth(state, vm, provider)?;
+    let _lock = lock_token_store(state, vm, provider)?;
     let Some(mut current) = read_snapshot(state, vm, provider)? else {
         bail!("OAuth authorization changed while refreshing; run login again");
     };
+    require_refresh_claimable(&current, expected)?;
+    current.refresh_claim = Some(new_authorization_id()?);
+    write_snapshot(state, vm, provider, &current)?;
+    Ok(current)
+}
+
+fn require_refresh_claimable(current: &TokenSnapshot, expected: &TokenSnapshot) -> Result<()> {
     if current.authorization_id != expected.authorization_id
         || current.revision != expected.revision
     {
@@ -308,9 +402,7 @@ pub fn claim_refresh(
             "another refresh is in progress or was interrupted; run logout and login again to recover"
         );
     }
-    current.refresh_claim = Some(new_authorization_id()?);
-    write_snapshot(state, vm, provider, &current)?;
-    Ok(current)
+    Ok(())
 }
 
 /// Commit the response only while the exact persistent refresh claim remains.
@@ -321,10 +413,20 @@ pub fn complete_refresh(
     claim: &TokenSnapshot,
     token: &TokenSet,
 ) -> Result<TokenSnapshot> {
-    let _lock = crate::store_lock::StoreLock::oauth(state, vm, provider)?;
+    let _lock = lock_token_store(state, vm, provider)?;
     let Some(current) = read_snapshot(state, vm, provider)? else {
         bail!("OAuth authorization changed while refreshing; run login again");
     };
+    let committed = committed_refresh(current, claim, token)?;
+    write_snapshot(state, vm, provider, &committed)?;
+    Ok(committed)
+}
+
+fn committed_refresh(
+    current: TokenSnapshot,
+    claim: &TokenSnapshot,
+    token: &TokenSet,
+) -> Result<TokenSnapshot> {
     if current.authorization_id != claim.authorization_id
         || current.revision != claim.revision
         || current.refresh_claim != claim.refresh_claim
@@ -339,19 +441,17 @@ pub fn complete_refresh(
     if revision > i64::MAX as u64 {
         bail!("OAuth token revision overflow");
     }
-    let committed = TokenSnapshot {
+    Ok(TokenSnapshot {
         token: token.clone(),
         authorization_id: current.authorization_id,
         revision,
         refresh_claim: None,
-    };
-    write_snapshot(state, vm, provider, &committed)?;
-    Ok(committed)
+    })
 }
 
 /// Clear a failed request's claim, but never touch a replacement login.
 pub fn fail_refresh(state: &State, vm: &str, provider: &str, claim: &TokenSnapshot) -> Result<()> {
-    let _lock = crate::store_lock::StoreLock::oauth(state, vm, provider)?;
+    let _lock = lock_token_store(state, vm, provider)?;
     let Some(mut current) = read_snapshot(state, vm, provider)? else {
         return Ok(());
     };
@@ -374,15 +474,20 @@ pub fn remove_authorization(
     provider: &str,
     expected_id: &str,
 ) -> Result<bool> {
-    let _lock = crate::store_lock::StoreLock::oauth(state, vm, provider)?;
+    let _lock = lock_token_store(state, vm, provider)?;
     let Some(current) = read_snapshot(state, vm, provider)? else {
         return Ok(false);
     };
+    require_same_logout(&current, expected_id)?;
+    std::fs::remove_file(state.oauth_file(vm, provider))?;
+    Ok(true)
+}
+
+fn require_same_logout(current: &TokenSnapshot, expected_id: &str) -> Result<()> {
     if current.authorization_id != expected_id {
         bail!("OAuth authorization changed during logout; the newer login was kept");
     }
-    std::fs::remove_file(state.oauth_file(vm, provider))?;
-    Ok(true)
+    Ok(())
 }
 
 fn write_snapshot(state: &State, vm: &str, provider: &str, snapshot: &TokenSnapshot) -> Result<()> {
@@ -395,7 +500,7 @@ fn write_snapshot(state: &State, vm: &str, provider: &str, snapshot: &TokenSnaps
 
 /// Persist the authorization (0o600, atomic; the directory is created 0o700).
 pub fn save(state: &State, vm: &str, provider: &str, ts: &TokenSet) -> Result<()> {
-    let _lock = crate::store_lock::StoreLock::oauth(state, vm, provider)?;
+    let _lock = lock_token_store(state, vm, provider)?;
     write_snapshot(
         state,
         vm,
@@ -413,7 +518,7 @@ pub fn save(state: &State, vm: &str, provider: &str, ts: &TokenSet) -> Result<()
 #[cfg(test)]
 #[cfg(unix)]
 pub fn remove(state: &State, vm: &str, provider: &str) -> Result<bool> {
-    let _lock = crate::store_lock::StoreLock::oauth(state, vm, provider)?;
+    let _lock = lock_token_store(state, vm, provider)?;
     let f = state.oauth_file(vm, provider);
     if !f.is_file() {
         return Ok(false);
@@ -431,6 +536,7 @@ pub fn providers_for(state: &State, vm: &str) -> Vec<String> {
 
 /// List provider names while honoring each provider's short file lock.
 pub fn providers_for_checked(state: &State, vm: &str) -> Result<Vec<String>> {
+    require_private_host_storage()?;
     let entries = match std::fs::read_dir(state.oauth_dir(vm)) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -449,7 +555,7 @@ pub fn providers_for_checked(state: &State, vm: &str) -> Result<Vec<String>> {
     out.sort();
     let mut present = Vec::with_capacity(out.len());
     for provider in &out {
-        let _lock = crate::store_lock::StoreLock::oauth(state, vm, provider)?;
+        let _lock = lock_token_store(state, vm, provider)?;
         let path = state.oauth_file(vm, provider);
         if path.exists() {
             // Ensure the listed file can be read as a complete atomic snapshot.
@@ -1008,11 +1114,9 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(test, unix))]
+    #[cfg(unix)]
     fn token_store_roundtrip_is_0600() {
-        let base = std::env::var("HOME").unwrap();
-        let dev = std::path::Path::new(&base).join("Dev");
-        let dir = crate::testutil::TempDir::new(&dev, "vmcrate-oauth-store");
+        let dir = StoreFixture::new();
         let state = State::new(dir.path());
         let ts = TokenSet {
             access_token: "at\"quote".into(),
@@ -1032,6 +1136,50 @@ mod tests {
         assert_eq!(providers_for(&state, "sandbox-vm"), Vec::<String>::new());
     }
 
+    struct StoreFixture(std::path::PathBuf);
+
+    impl StoreFixture {
+        fn new() -> Self {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let root =
+                std::env::temp_dir().join(format!("vmcrate-oauth-{}-{serial}", std::process::id()));
+            let builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            let builder = {
+                use std::os::unix::fs::DirBuilderExt as _;
+                let mut builder = builder;
+                builder.mode(0o700);
+                builder
+            };
+            builder
+                .create(&root)
+                .expect("create fresh synthetic OAuth directory");
+            Self(root)
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for StoreFixture {
+        fn drop(&mut self) {
+            for path in [
+                "oauth/vm/provider.json",
+                "oauth/sandbox-vm/testidp.json",
+                "store-locks/oauth-766d-70726f7669646572.lock",
+                "store-locks/oauth-73616e64626f782d766d-74657374696470.lock",
+                "not-a-directory",
+            ] {
+                let _ = std::fs::remove_file(self.0.join(path));
+            }
+            for path in ["oauth/vm", "oauth/sandbox-vm", "oauth", "store-locks", ""] {
+                let _ = std::fs::remove_dir(self.0.join(path));
+            }
+        }
+    }
+
     fn token(access: &str) -> TokenSet {
         TokenSet {
             access_token: access.into(),
@@ -1043,9 +1191,9 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn refresh_claim_is_single_owner_and_stale_commit_cannot_replace_login() {
-        let base = std::path::Path::new(&std::env::var("HOME").unwrap()).join("Dev");
-        let dir = crate::testutil::TempDir::new(&base, "vmcrate-oauth-cas");
+        let dir = StoreFixture::new();
         let state = State::new(dir.path());
         save(&state, "vm", "provider", &token("initial")).unwrap();
         let original = snapshot(&state, "vm", "provider").unwrap().unwrap();
@@ -1070,9 +1218,9 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn logout_removes_claimed_same_authorization_but_keeps_new_login() {
-        let base = std::path::Path::new(&std::env::var("HOME").unwrap()).join("Dev");
-        let dir = crate::testutil::TempDir::new(&base, "vmcrate-oauth-logout-cas");
+        let dir = StoreFixture::new();
         let state = State::new(dir.path());
         save(&state, "vm", "provider", &token("initial")).unwrap();
         let original = snapshot(&state, "vm", "provider").unwrap().unwrap();
@@ -1094,9 +1242,9 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn legacy_token_file_is_upgraded_under_store_lock() {
-        let base = std::path::Path::new(&std::env::var("HOME").unwrap()).join("Dev");
-        let dir = crate::testutil::TempDir::new(&base, "vmcrate-oauth-legacy");
+        let dir = StoreFixture::new();
         let state = State::new(dir.path());
         std::fs::create_dir_all(state.oauth_dir("vm")).unwrap();
         std::fs::write(
@@ -1119,29 +1267,26 @@ mod tests {
 
     #[test]
     fn unsupported_or_partial_store_metadata_fails_closed() {
-        let base = std::path::Path::new(&std::env::var("HOME").unwrap()).join("Dev");
-        let dir = crate::testutil::TempDir::new(&base, "vmcrate-oauth-metadata");
-        let state = State::new(dir.path());
-        std::fs::create_dir_all(state.oauth_dir("vm")).unwrap();
-        let path = state.oauth_file("vm", "provider");
-        std::fs::write(
-            &path,
+        for raw in [
             r#"{"access_token":"token","_vmcrate_store_version":2}"#,
-        )
-        .unwrap();
-        assert!(snapshot(&state, "vm", "provider").is_err());
-        std::fs::write(
-            &path,
             r#"{"access_token":"token","_vmcrate_store_version":1,"_vmcrate_revision":0}"#,
-        )
-        .unwrap();
-        assert!(snapshot(&state, "vm", "provider").is_err());
+            r#"{"access_token":"token","_vmcrate_store_version":null}"#,
+            r#"{"access_token":"token","_vmcrate_refresh_claim":"orphan"}"#,
+            r#"{"access_token":"token","_vmcrate_unknown":true}"#,
+            r#"{"access_token":"token","_vmcrate_store_version":1,"_vmcrate_authorization_id":"id","_vmcrate_revision":0,"_vmcrate_refresh_claim":null}"#,
+            r#"{"access_token":"token","_vmcrate_store_version":1,"_vmcrate_authorization_id":"id","_vmcrate_revision":0,"_vmcrate_revision":1}"#,
+        ] {
+            assert_eq!(
+                decode_snapshot(raw).unwrap_err().to_string(),
+                INVALID_METADATA
+            );
+        }
     }
 
     #[test]
+    #[cfg(unix)]
     fn refresh_revision_overflow_does_not_overwrite() {
-        let base = std::path::Path::new(&std::env::var("HOME").unwrap()).join("Dev");
-        let dir = crate::testutil::TempDir::new(&base, "vmcrate-oauth-revision-max");
+        let dir = StoreFixture::new();
         let state = State::new(dir.path());
         std::fs::create_dir_all(state.oauth_dir("vm")).unwrap();
         let max = TokenSnapshot {
@@ -1159,6 +1304,129 @@ mod tests {
                 .access_token,
             "before"
         );
+    }
+
+    #[test]
+    fn legacy_snapshot_decode_is_portable_and_modern_envelope_roundtrips() {
+        let legacy = decode_snapshot(&token("legacy").to_json()).unwrap();
+        assert_eq!(legacy.token, token("legacy"));
+        assert_eq!(legacy.authorization_id, "");
+        assert_eq!(legacy.revision, 0);
+        assert!(legacy.refresh_claim.is_none());
+
+        let envelope = TokenSnapshot {
+            authorization_id: "fixture-authorization".into(),
+            refresh_claim: Some("fixture-claim".into()),
+            revision: 3,
+            ..legacy
+        };
+        assert_eq!(
+            decode_snapshot(&encode_snapshot(&envelope)).unwrap(),
+            envelope
+        );
+    }
+
+    #[test]
+    fn refresh_and_logout_decisions_accept_only_the_current_authorization() {
+        let original = TokenSnapshot {
+            token: token("original"),
+            authorization_id: "one-login".into(),
+            revision: 7,
+            refresh_claim: None,
+        };
+        assert!(require_refresh_claimable(&original, &original).is_ok());
+        let claimed = TokenSnapshot {
+            refresh_claim: Some("one-claim".into()),
+            ..original.clone()
+        };
+        assert!(
+            require_refresh_claimable(&claimed, &original)
+                .unwrap_err()
+                .to_string()
+                .contains("another refresh")
+        );
+        let committed = committed_refresh(claimed.clone(), &claimed, &token("updated")).unwrap();
+        assert_eq!(committed.revision, 8);
+        assert_eq!(committed.token, token("updated"));
+        assert!(committed.refresh_claim.is_none());
+        assert!(require_same_logout(&committed, &original.authorization_id).is_ok());
+        let replacement = TokenSnapshot {
+            authorization_id: "replacement-login".into(),
+            ..claimed.clone()
+        };
+        assert!(
+            require_same_logout(&replacement, &claimed.authorization_id)
+                .unwrap_err()
+                .to_string()
+                .contains("newer login was kept")
+        );
+        assert!(
+            committed_refresh(replacement, &claimed, &token("stale"))
+                .unwrap_err()
+                .to_string()
+                .contains("stale response was discarded")
+        );
+        let max = TokenSnapshot {
+            revision: i64::MAX as u64,
+            ..claimed
+        };
+        assert_eq!(
+            committed_refresh(max.clone(), &max, &token("ignored"))
+                .unwrap_err()
+                .to_string(),
+            "OAuth token revision overflow"
+        );
+    }
+
+    #[test]
+    #[cfg(not(unix))]
+    fn unsupported_store_is_typed_and_does_not_inspect_or_mutate_a_fixture() {
+        fn assert_unsupported<T>(result: Result<T>) {
+            let error = result.err().expect("private store must not be used");
+            assert_eq!(
+                error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                std::io::ErrorKind::Unsupported
+            );
+        }
+        let dir = StoreFixture::new();
+        let state = State::new(dir.path());
+        std::fs::create_dir_all(state.oauth_dir("vm")).unwrap();
+        let path = state.oauth_file("vm", "provider");
+        let before = b"synthetic invalid bytes; not an OAuth secret";
+        std::fs::write(&path, before).unwrap();
+        let claim = TokenSnapshot {
+            token: token("fixture"),
+            authorization_id: "fake-id".into(),
+            revision: 7,
+            refresh_claim: Some("fake-claim".into()),
+        };
+        assert_unsupported(load(&state, "vm", "provider"));
+        assert_unsupported(snapshot(&state, "vm", "provider"));
+        assert_unsupported(save(&state, "vm", "provider", &claim.token));
+        assert_unsupported(claim_refresh(&state, "vm", "provider", &claim));
+        assert_unsupported(complete_refresh(
+            &state,
+            "vm",
+            "provider",
+            &claim,
+            &claim.token,
+        ));
+        assert_unsupported(fail_refresh(&state, "vm", "provider", &claim));
+        assert_unsupported(remove_authorization(
+            &state,
+            "vm",
+            "provider",
+            &claim.authorization_id,
+        ));
+        assert_unsupported(providers_for_checked(&state, "vm"));
+        // Reading the provider directory of a regular-file root would be
+        // NotADirectory, not Unsupported. Check the capability precedes I/O.
+        let blocked = dir.path().join("not-a-directory");
+        std::fs::write(&blocked, b"regular file").unwrap();
+        assert_unsupported(providers_for_checked(&State::new(blocked.clone()), "vm"));
+        assert_eq!(std::fs::read(blocked).unwrap(), b"regular file");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(!state.dir.join("store-locks").exists());
     }
 
     #[test]
