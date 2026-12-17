@@ -272,12 +272,16 @@ fn directory_identity(file: &File) -> io::Result<DirectoryIdentity> {
 }
 
 fn held_name(dir: &HeldDirectory, volume: GETFINALPATHNAMEBYHANDLE_FLAGS) -> io::Result<Vec<u16>> {
+    held_file_name(&dir.handle, volume)
+}
+
+fn held_file_name(file: &File, volume: GETFINALPATHNAMEBYHANDLE_FLAGS) -> io::Result<Vec<u16>> {
     let mut name = vec![0u16; 32_768];
     // SAFETY: the caller retains the live handle; the output buffer is
     // writable for the stated capacity in UTF-16 units.
     let len = unsafe {
         GetFinalPathNameByHandleW(
-            dir.handle.as_raw_handle(),
+            file.as_raw_handle(),
             name.as_mut_ptr(),
             name.len() as u32,
             volume | FILE_NAME_OPENED,
@@ -626,13 +630,17 @@ fn owner_and_dacl(bytes: &[u8]) -> Result<(&[u8], &[u8]), SnapshotError> {
 }
 
 fn private_snapshot(dir: &HeldDirectory, user: &ProcessUser) -> Result<(), SnapshotError> {
+    private_file_snapshot(&dir.handle, user)
+}
+
+fn private_file_snapshot(file: &File, user: &ProcessUser) -> Result<(), SnapshotError> {
     let mut descriptor = DescriptorBuffer([0; DESCRIPTOR_LIMIT / size_of::<u32>()]);
     let mut returned = 0;
-    // SAFETY: the held directory supplied the same FILE_ID_INFO and was
+    // SAFETY: the held file supplied the same FILE_ID_INFO and was
     // opened for READ_CONTROL. The aligned output is writable and bounded.
     let status = unsafe {
         NtQuerySecurityObject(
-            dir.handle.as_raw_handle(),
+            file.as_raw_handle(),
             OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
             descriptor.0.as_mut_ptr().cast(),
             DESCRIPTOR_LIMIT as u32,

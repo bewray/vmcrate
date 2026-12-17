@@ -2,6 +2,9 @@
 //! Do not enable state startup through this module.
 
 use super::*;
+
+#[path = "private_file.rs"]
+mod private_file;
 use std::ffi::c_void;
 use windows_sys::Wdk::Storage::FileSystem::FILE_CREATE;
 use windows_sys::Win32::Foundation::{LocalFree, STATUS_OBJECT_NAME_COLLISION};
@@ -191,21 +194,7 @@ impl PrivateParentForCreate {
     }
 
     fn parent_still_private(&self, user: &ProcessUser) -> io::Result<&HeldDirectory> {
-        let walk = &self.checked.walk;
-        let parent = walk
-            .directories
-            .last()
-            .ok_or_else(|| unsupported("missing held parent"))?;
-        if !walk.still_direct()
-            || !walk.directories.iter().all(|dir| {
-                is_ordinary_directory(&dir.handle).unwrap_or(false)
-                    && directory_identity(&dir.handle).is_ok_and(|id| id == dir.identity)
-            })
-            || private_snapshot(parent, user).is_err()
-        {
-            return Err(unsupported("unverified held private parent"));
-        }
-        Ok(parent)
+        verify_private_parent(&self.checked, user)
     }
 
     /// Fixed application log child of an already private state root.
@@ -283,6 +272,27 @@ impl PrivateParentForCreate {
             _parent: self,
         })
     }
+}
+
+fn verify_private_parent<'state>(
+    checked: &'state VerifiedPrivateDirectory,
+    user: &ProcessUser,
+) -> io::Result<&'state HeldDirectory> {
+    let walk = &checked.walk;
+    let parent = walk
+        .directories
+        .last()
+        .ok_or_else(|| unsupported("missing held parent"))?;
+    if !walk.still_direct()
+        || !walk.directories.iter().all(|dir| {
+            is_ordinary_directory(&dir.handle).unwrap_or(false)
+                && directory_identity(&dir.handle).is_ok_and(|id| id == dir.identity)
+        })
+        || private_snapshot(parent, user).is_err()
+    {
+        return Err(unsupported("unverified held private parent"));
+    }
+    Ok(parent)
 }
 
 /// No delete, overwrite, path fallback or OPEN_IF. The caller must not
@@ -456,6 +466,10 @@ fn native_private_child_creation_is_exclusive_and_never_adopts_unknown_evidence(
         reopened.child.directory.identity,
         first.child.directory.identity
     );
+    private_file::verify_native_file_fixture(
+        &fixture_path.join("logs"),
+        &first.child.directory.identity,
+    )?;
 
     let child_name = ChildName::parse("created-child")?;
     let child = parent.create_child(&child_name)?;
