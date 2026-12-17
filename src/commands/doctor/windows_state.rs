@@ -6,6 +6,8 @@ use super::{StatePreparation, StateRecord, StateRootSnapshot};
 
 // Not routed into normal state startup. Only explicit preparation uses writes.
 mod private_child;
+#[cfg(test)]
+mod recorded_run;
 use std::fs::File;
 use std::io;
 use std::mem::offset_of;

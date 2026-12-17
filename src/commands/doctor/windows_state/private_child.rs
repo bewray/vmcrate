@@ -13,6 +13,9 @@ mod private_append;
 #[cfg(test)]
 #[path = "private_file.rs"]
 mod private_file;
+#[cfg(test)]
+#[path = "vault_dpapi.rs"]
+mod vault_dpapi;
 use std::ffi::c_void;
 use windows_sys::Wdk::Storage::FileSystem::FILE_CREATE;
 use windows_sys::Win32::Foundation::{LocalFree, STATUS_OBJECT_NAME_COLLISION};
@@ -351,7 +354,7 @@ impl PrivateParentForCreate {
     }
 }
 
-fn verify_private_parent<'state>(
+pub(super) fn verify_private_parent<'state>(
     checked: &'state VerifiedPrivateDirectory,
     user: &ProcessUser,
 ) -> io::Result<&'state HeldDirectory> {
@@ -539,6 +542,7 @@ fn native_private_child_creation_is_exclusive_and_never_adopts_unknown_evidence(
         parent.parent_still_private(&user)?.identity,
         fixture.identity
     );
+    verify_recorded_run_fixture(&fixture_path, &parent)?;
 
     let first = parent.open_or_create_logs()?;
     assert_eq!(first.origin, LogOrigin::Created);
@@ -635,5 +639,76 @@ fn native_private_child_creation_is_exclusive_and_never_adopts_unknown_evidence(
         parent.create_child(&proof_gap, LogsAccess::Evidence),
         Err(CreateRefusal::AlreadyExists)
     ));
+    Ok(())
+}
+
+#[cfg(test)]
+fn verify_recorded_run_fixture(
+    root: &Path,
+    parent: &PrivateParentForCreate,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::windows_private_journal::{SLOT_BYTES, encode};
+    use crate::windows_run_record::{DIRECTORY, TEST_NONCE, fixture_payload, leaf_name};
+    use sha2::{Digest, Sha256};
+
+    let owner = process_user()?;
+    let root_dir = parent.parent_still_private(&owner)?;
+    let dir = parent.create_child(&ChildName::parse(DIRECTORY)?, LogsAccess::Evidence)?;
+    let file_parent = private_file::PrivateFileParent::open(&root.join(DIRECTORY))?;
+    let leaf_text = leaf_name("demo")?;
+    let leaf = ChildName(OrdinaryChild(leaf_text.encode_utf16().collect()));
+    let payload = fixture_payload();
+    let mut bytes = encode(1, &payload).map_err(|error| io::Error::other(format!("{error:?}")))?;
+    bytes.resize(2 * SLOT_BYTES, 0);
+    let file = file_parent.create_and_flush(&leaf, 0o600, &bytes)?;
+    let fid = file.identity.file_id;
+    drop(file);
+    let guid: String = String::from_utf16(&held_name(root_dir, VOLUME_NAME_GUID)?)?;
+    let guid = guid
+        .split_once('{')
+        .and_then(|(_, tail)| tail.split_once('}'))
+        .map(|(guid, _)| guid.to_ascii_lowercase())
+        .ok_or_else(|| unsupported("fixture volume GUID unavailable"))?;
+    let hex = |bytes: [u8; 16]| bytes.map(|b| format!("{b:02x}")).join("");
+    let serial = root_dir.identity.volume_serial;
+    let root_id = hex(root_dir.identity.file_id);
+    let dir_id = hex(dir.directory.identity.file_id);
+    let file_id = hex(fid);
+    let nonce = hex(TEST_NONCE);
+    let hash = Sha256::digest(&payload);
+    let retained =
+        format!("v1:{guid}:{serial:016x}:{root_id}:{dir_id}:{file_id}:{nonce}:1:{hash:x}");
+    let project = |name, token| {
+        let receipt = crate::windows_run_record::RecordedRunReceipt::parse(token)?;
+        let record = recorded_run::read(root, name, &receipt)?;
+        crate::commands::runs::recorded_view(&record)
+    };
+    let view = project("demo", &retained)?;
+    assert_eq!(view["name"], "demo");
+    assert_eq!(view["phase"], "stopped");
+    assert!(view.get("provider_config_fingerprint").is_none());
+    assert!(view.get("profile_manifest_path").is_none());
+    let stale = format!("v1:{guid}:{serial:016x}:{root_id}:{dir_id}:{file_id}:{nonce}:2:{hash:x}");
+    let error = project("demo", &stale).unwrap_err();
+    assert!(error.to_string().contains("sequence or slot"));
+    assert!(project("other", &retained).is_err());
+    assert!(project("Demo", &retained).is_err());
+    let mismatch = format!(
+        "v1:{guid}:{serial:016x}:{root_id}:{dir_id}:{}:{nonce}:1:{hash:x}",
+        "ab".repeat(16)
+    );
+    let err = project("demo", &mismatch).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("does not match the retained receipt")
+    );
+    let held_again = open_directory(
+        DirectoryName::Child {
+            parent: root_dir,
+            name: &OrdinaryChild(DIRECTORY.encode_utf16().collect()),
+        },
+        READ_CONTROL,
+    )?;
+    recorded_run::assert_fixture_unchanged_under_lock_test(&held_again, &leaf.0, &bytes)?;
     Ok(())
 }

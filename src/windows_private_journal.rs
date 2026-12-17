@@ -1,9 +1,8 @@
-//! Pure candidate format for a future pre-provisioned NTFS state journal.
+//! Pure bounded two-slot format for a pre-enrolled NTFS state journal.
 //!
-//! No filesystem integration, durability claim, or authorization. The future
-//! caller must hold a validated private file and exclusive cross-process
-//! lease continuously through selection, write, flush and readback. The hash
-//! detects torn/corrupt records, not malicious writers or disk rollback.
+//! Callers must validate enrollment and hold the appropriate cross-process
+//! lease throughout I/O. These bytes provide no durability or authorization.
+//! The hash detects torn/corrupt records, not malicious writers or rollback.
 
 use sha2::{Digest, Sha256};
 
@@ -15,13 +14,18 @@ const MAX_PAYLOAD: usize = SLOT_BYTES - HEADER_BYTES;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum JournalError {
+    #[cfg(test)]
     BadLength,
+    #[cfg(test)]
     TooLarge,
+    #[cfg(test)]
     ZeroSequence,
     NoCompleteRecord,
+    #[cfg(test)]
     RecoveryRequired,
     DuplicateOrConflictingSequence,
     NonAdjacentSequences,
+    #[cfg(test)]
     SequenceExhausted,
 }
 
@@ -29,6 +33,12 @@ pub(crate) enum JournalError {
 pub(crate) struct Record<'a> {
     pub(crate) seq: u64,
     payload: &'a [u8],
+}
+
+impl<'a> Record<'a> {
+    pub(crate) fn payload(&self) -> &'a [u8] {
+        self.payload
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -72,7 +82,8 @@ fn decode(bytes: &[u8]) -> Slot<'_> {
     Slot::Complete(Record { seq, payload })
 }
 
-fn encode(seq: u64, payload: &[u8]) -> Result<Vec<u8>, JournalError> {
+#[cfg(test)]
+pub(crate) fn encode(seq: u64, payload: &[u8]) -> Result<Vec<u8>, JournalError> {
     if seq == 0 {
         return Err(JournalError::ZeroSequence);
     }
@@ -95,6 +106,7 @@ pub(crate) enum Side {
     B,
 }
 
+#[cfg(test)]
 impl Side {
     fn other(self) -> Self {
         match self {
@@ -154,6 +166,7 @@ pub(crate) fn select<'a>(a: &'a [u8], b: &'a [u8]) -> Result<Selection<'a>, Jour
     }
 }
 
+#[cfg(test)]
 pub(crate) struct WritePlan {
     side: Side,
     seq: u64,
@@ -164,6 +177,7 @@ pub(crate) struct WritePlan {
 /// their full configured length before this planner will allocate a record.
 /// A durable holder/recovery policy must explicitly resolve an invalid peer
 /// before permitting more writes; select() alone only reports read evidence.
+#[cfg(test)]
 pub(crate) fn prepare(a: &[u8], b: &[u8], payload: &[u8]) -> Result<WritePlan, JournalError> {
     if a.len() != SLOT_BYTES || b.len() != SLOT_BYTES {
         return Err(JournalError::BadLength);
@@ -189,12 +203,14 @@ pub(crate) fn prepare(a: &[u8], b: &[u8], payload: &[u8]) -> Result<WritePlan, J
 }
 
 #[derive(Debug, PartialEq, Eq)]
+#[cfg(test)]
 enum ObservedWrite {
     NoFlushEvidence,
     FlushAcknowledged,
 }
 
 #[derive(Debug, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) enum Confirmation {
     Unconfirmed,
     ExactReadbackAfterFlush { seq: u64 },
@@ -202,6 +218,7 @@ pub(crate) enum Confirmation {
 
 /// Separate protocol evidence: reconstruction/visibility is not a write ACK.
 /// A future I/O adapter must obtain both observations on the same held file.
+#[cfg(test)]
 fn confirm(plan: &WritePlan, side: Side, readback: &[u8], observed: ObservedWrite) -> Confirmation {
     if observed == ObservedWrite::FlushAcknowledged && side == plan.side && readback == plan.bytes {
         Confirmation::ExactReadbackAfterFlush { seq: plan.seq }
@@ -210,12 +227,14 @@ fn confirm(plan: &WritePlan, side: Side, readback: &[u8], observed: ObservedWrit
     }
 }
 
+#[cfg(test)]
 pub(crate) trait JournalEffects {
     fn write_slot(&mut self, offset: u64, bytes: &[u8]) -> std::io::Result<()>;
     fn flush_file(&mut self) -> std::io::Result<()>;
     fn read_slot(&mut self, offset: u64, bytes: &mut [u8]) -> std::io::Result<()>;
 }
 
+#[cfg(test)]
 impl Side {
     fn offset(self) -> u64 {
         match self {
@@ -225,6 +244,7 @@ impl Side {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn apply_plan(
     plan: &WritePlan,
     effects: &mut impl JournalEffects,

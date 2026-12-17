@@ -55,6 +55,11 @@ fn view(record: &RunRecord) -> RunView<'_> {
     }
 }
 
+#[cfg(all(test, windows))]
+pub(crate) fn recorded_view(record: &RunRecord) -> Result<serde_json::Value> {
+    Ok(serde_json::to_value(view(record))?)
+}
+
 /// List, inspect, export, archive, or delete persisted agent runs.
 pub fn run(ctx: &Ctx, action: RunsAction) -> Result<i32> {
     crate::commands::run::require_private_run_storage()?;

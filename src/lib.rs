@@ -60,3 +60,9 @@ pub(crate) mod testutil;
 
 #[cfg(test)]
 mod windows_private_journal;
+#[cfg(test)]
+mod windows_run_record;
+
+#[cfg(test)]
+#[path = "commands/doctor/windows_state/vault_envelope.rs"]
+mod windows_vault_envelope;

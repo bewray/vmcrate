@@ -1122,7 +1122,7 @@ fn encode_run_record(identity: &RunIdentity, phase: RunPhase) -> Result<String> 
     Ok(toml::to_string(&identity_document(identity, phase))?)
 }
 
-fn decode_run_record(source: &str, name: &str) -> Result<RunRecord> {
+pub(crate) fn decode_run_record(source: &str, name: &str) -> Result<RunRecord> {
     crate::security::check_vm_name(name)?;
     if source.len() > 16 * 1024 {
         bail!("run record is too large");

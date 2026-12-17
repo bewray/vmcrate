@@ -36,7 +36,7 @@ pub(super) struct FlushedPrivateFile<'parent> {
 }
 
 impl PrivateFileParent {
-    fn open(path: &Path) -> io::Result<Self> {
+    pub(super) fn open(path: &Path) -> io::Result<Self> {
         let path = parse_explicit_dos(path)?;
         if path.children.is_empty() {
             return Err(unsupported("the volume itself cannot be a create parent"));
