@@ -3,6 +3,9 @@
 use super::*;
 
 #[cfg(test)]
+#[path = "private_append.rs"]
+mod private_append;
+#[cfg(test)]
 #[path = "private_file.rs"]
 mod private_file;
 use std::ffi::c_void;
@@ -489,6 +492,7 @@ fn native_private_child_creation_is_exclusive_and_never_adopts_unknown_evidence(
     private_file::verify_native_file_fixture(
         &fixture_path.join("logs"),
         &first.child.directory.identity,
+        &first,
     )?;
 
     let child_name = ChildName::parse("created-child")?;

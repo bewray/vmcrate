@@ -26,13 +26,13 @@ impl<'data> PrivatePayload<'data> {
     }
 }
 
-struct PrivateFileParent {
+pub(super) struct PrivateFileParent {
     checked: VerifiedPrivateDirectory,
 }
 
-struct FlushedPrivateFile<'parent> {
+pub(super) struct FlushedPrivateFile<'parent> {
     _handle: File,
-    identity: DirectoryIdentity,
+    pub(super) identity: DirectoryIdentity,
     _parent: &'parent PrivateFileParent,
 }
 
@@ -49,7 +49,7 @@ impl PrivateFileParent {
         Ok(Self { checked })
     }
 
-    fn create_and_flush(
+    pub(super) fn create_and_flush(
         &self,
         name: &ChildName,
         mode: u32,
@@ -122,7 +122,10 @@ impl PrivateFileParent {
     }
 }
 
-fn regular_single_link_identity(file: &File, expected_bytes: u64) -> io::Result<DirectoryIdentity> {
+pub(super) fn regular_single_link_identity(
+    file: &File,
+    expected_bytes: u64,
+) -> io::Result<DirectoryIdentity> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: File owns the live handle and info is an aligned output.
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
@@ -153,7 +156,7 @@ fn write_and_flush<W: Write>(
 
 /// The native flush contract accepts FILE_WRITE_DATA; no GENERIC_WRITE
 /// upgrade or fallback. Flags zero requests the normal file flush.
-fn flush_file(file: &File) -> io::Result<()> {
+pub(super) fn flush_file(file: &File) -> io::Result<()> {
     let mut info = IO_STATUS_BLOCK::default();
     // SAFETY: File owns the live synchronous file handle; no flag
     // parameters and one aligned writable result slot.
@@ -265,6 +268,7 @@ fn private_file_rejects_bad_input_and_never_flushes_a_failed_write() {
 pub(super) fn verify_native_file_fixture(
     path: &Path,
     expected_parent: &DirectoryIdentity,
+    checked_logs: &PrivateLogsDirectory<'_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let parent = PrivateFileParent::open(path)?;
     assert_eq!(
@@ -334,6 +338,7 @@ pub(super) fn verify_native_file_fixture(
         .read_to_end(&mut bytes)?;
     assert_eq!(bytes, payload);
     private_journal_io::verify_native_journal(&parent)?;
+    private_append::verify_native_append_fixture(&parent, checked_logs)?;
 
     Ok(())
 }
