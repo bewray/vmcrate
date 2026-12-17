@@ -1,7 +1,7 @@
 //! Held Windows directory metadata proof and experimental explicit logs-only preparation.
 //! No authorization for default state I/O or future path reopens.
 
-use super::{StatePreparation, StateRootSnapshot};
+use super::{RecordStage, StatePreparation, StateRecord, StateRootSnapshot};
 
 // Not routed into normal state startup. Only explicit preparation uses writes.
 mod private_child;
@@ -157,7 +157,8 @@ fn open_directory_observed(
     // SAFETY: the child case borrows the live parent handle and the volume
     // case has a validated absolute device-root name with a null parent.
     // Both names are bounded counted UTF-16; outputs are live and writable.
-    // OPEN is noncreating and callers request metadata or traverse access only.
+    // OPEN is noncreating; callers choose only the scoped directory access
+    // needed for subsequent separately checked operations.
     let status = unsafe {
         NtCreateFile(
             &mut opened,
@@ -755,8 +756,8 @@ impl VerifiedPrivateDirectory {
     }
 }
 
-pub(super) fn prepare_logs(path: &Path) -> StatePreparation {
-    private_child::prepare_logs(path)
+pub(super) fn prepare_logs(path: &Path, record: bool) -> StatePreparation {
+    private_child::prepare_logs(path, record)
 }
 
 pub(super) fn inspect(path: &Path) -> StateRootSnapshot {

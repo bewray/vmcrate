@@ -2,6 +2,11 @@
 
 use super::*;
 
+#[path = "file_evidence.rs"]
+mod file_evidence;
+#[path = "prepare_record.rs"]
+mod prepare_record;
+
 #[cfg(test)]
 #[path = "private_append.rs"]
 mod private_append;
@@ -14,7 +19,9 @@ use windows_sys::Win32::Foundation::{LocalFree, STATUS_OBJECT_NAME_COLLISION};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
-use windows_sys::Win32::Storage::FileSystem::{FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_NORMAL};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_NORMAL,
+};
 use windows_sys::Win32::System::WindowsProgramming::FILE_CREATED;
 
 struct ChildName(OrdinaryChild);
@@ -183,11 +190,35 @@ fn open_or_create<T>(
     }
 }
 
-pub(super) fn prepare_logs(path: &Path) -> StatePreparation {
+#[derive(Clone, Copy)]
+enum LogsAccess {
+    Evidence,
+    CreateRecord,
+}
+
+impl LogsAccess {
+    fn extra(self) -> u32 {
+        match self {
+            Self::Evidence => 0,
+            Self::CreateRecord => FILE_ADD_FILE,
+        }
+    }
+}
+
+pub(super) fn prepare_logs(path: &Path, record: bool) -> StatePreparation {
     let Ok(parent) = PrivateParentForCreate::open(path) else {
         return StatePreparation::Refused;
     };
-    match parent.open_or_create_logs() {
+    let access = if record {
+        LogsAccess::CreateRecord
+    } else {
+        LogsAccess::Evidence
+    };
+    match parent.open_or_create_logs_with(access) {
+        Ok(prepared) if record => StatePreparation::Record {
+            logs_created: prepared.origin == LogOrigin::Created,
+            outcome: prepare_record::create(&prepared),
+        },
         Ok(prepared) => {
             // Keep the checked child borrowed from the held root throughout
             // this result. Do not hand either handle to a caller.
@@ -222,15 +253,24 @@ impl PrivateParentForCreate {
 
     /// Fixed application log child of an already private state root.
     /// The returned evidence borrows that root, not its path spelling.
+    #[cfg(test)]
     fn open_or_create_logs(&self) -> Result<PrivateLogsDirectory<'_>, CreateRefusal> {
+        self.open_or_create_logs_with(LogsAccess::Evidence)
+    }
+
+    fn open_or_create_logs_with(
+        &self,
+        access: LogsAccess,
+    ) -> Result<PrivateLogsDirectory<'_>, CreateRefusal> {
         let name = ChildName::parse("logs").map_err(CreateRefusal::BeforeRequest)?;
-        let (child, origin) = self.open_private_child_or_create(&name)?;
+        let (child, origin) = self.open_private_child_or_create(&name, access)?;
         Ok(PrivateLogsDirectory { child, origin })
     }
 
     fn open_private_child_or_create(
         &self,
         name: &ChildName,
+        access: LogsAccess,
     ) -> Result<(HeldPrivateChild<'_>, LogOrigin), CreateRefusal> {
         let user = process_user().map_err(CreateRefusal::BeforeRequest)?;
         open_or_create(
@@ -241,23 +281,27 @@ impl PrivateParentForCreate {
                         parent,
                         name: &name.0,
                     },
-                    READ_CONTROL,
+                    READ_CONTROL | access.extra(),
                 )?;
                 existing
                     .map(|child| self.prove_child(name, child, &user))
                     .transpose()
             },
-            || self.create_child(name),
+            || self.create_child(name, access),
         )
     }
 
-    fn create_child(&self, name: &ChildName) -> Result<HeldPrivateChild<'_>, CreateRefusal> {
+    fn create_child(
+        &self,
+        name: &ChildName,
+        access: LogsAccess,
+    ) -> Result<HeldPrivateChild<'_>, CreateRefusal> {
         let user = process_user().map_err(CreateRefusal::BeforeRequest)?;
         let descriptor = owner_only_descriptor(&user).map_err(CreateRefusal::BeforeRequest)?;
         let parent = self
             .parent_still_private(&user)
             .map_err(CreateRefusal::BeforeRequest)?;
-        let child = create_relative(parent, name, &descriptor)?;
+        let child = create_relative(parent, name, &descriptor, access)?;
         self.prove_child(name, child, &user)
             .map_err(CreateRefusal::UnverifiedAfterRequest)
     }
@@ -268,6 +312,19 @@ impl PrivateParentForCreate {
         directory: HeldDirectory,
         user: &ProcessUser,
     ) -> io::Result<HeldPrivateChild<'_>> {
+        self.check_child(name, &directory, user)?;
+        Ok(HeldPrivateChild {
+            directory,
+            _parent: self,
+        })
+    }
+
+    fn check_child(
+        &self,
+        name: &ChildName,
+        directory: &HeldDirectory,
+        user: &ProcessUser,
+    ) -> io::Result<()> {
         let parent = self.parent_still_private(user)?;
         let walk = &self.checked.walk;
         let root_guid = held_name(&walk.directories[0], VOLUME_NAME_GUID)?;
@@ -279,9 +336,9 @@ impl PrivateParentForCreate {
                 .directories
                 .iter()
                 .any(|dir| dir.identity == directory.identity)
-            || held_name(&directory, VOLUME_NAME_NT)? != expected
-            || volume_guid_prefix(&held_name(&directory, VOLUME_NAME_GUID)?)? != root_guid
-            || private_snapshot(&directory, user).is_err()
+            || held_name(directory, VOLUME_NAME_NT)? != expected
+            || volume_guid_prefix(&held_name(directory, VOLUME_NAME_GUID)?)? != root_guid
+            || private_snapshot(directory, user).is_err()
             || !is_ordinary_directory(&directory.handle)?
             || directory_identity(&directory.handle)? != directory.identity
         {
@@ -290,10 +347,7 @@ impl PrivateParentForCreate {
             ));
         }
         self.parent_still_private(user)?;
-        Ok(HeldPrivateChild {
-            directory,
-            _parent: self,
-        })
+        Ok(())
     }
 }
 
@@ -324,6 +378,7 @@ fn create_relative(
     parent: &HeldDirectory,
     name: &ChildName,
     descriptor: &SecurityDescriptor,
+    access: LogsAccess,
 ) -> Result<HeldDirectory, CreateRefusal> {
     let mut wide = name.0.0.clone();
     let len = (wide.len() * size_of::<u16>()) as u16;
@@ -344,11 +399,11 @@ fn create_relative(
     let mut info = IO_STATUS_BLOCK::default();
     // SAFETY: the counted name and owner/DACL descriptor remain allocated.
     // The returned handle and I/O status have writable slots. This is an
-    // exclusive relative create, and the handle requests read evidence only.
+    // exclusive relative create; only this fixed logs leaf can request file creation access.
     let status = unsafe {
         NtCreateFile(
             &mut raw,
-            FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
+            FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE | access.extra(),
             &attributes,
             &mut info,
             null(),
@@ -476,6 +531,7 @@ fn native_private_child_creation_is_exclusive_and_never_adopts_unknown_evidence(
         anchor_dir,
         &ChildName::parse(&parent_name)?,
         &owned_descriptor,
+        LogsAccess::Evidence,
     )?;
     let fixture_path = scratch.join(parent_name);
     let parent = PrivateParentForCreate::open(&fixture_path)?;
@@ -500,9 +556,9 @@ fn native_private_child_creation_is_exclusive_and_never_adopts_unknown_evidence(
     private_append::process_fixture::verify_parent(&fixture_path, &first)?;
 
     let child_name = ChildName::parse("created-child")?;
-    let child = parent.create_child(&child_name)?;
+    let child = parent.create_child(&child_name, LogsAccess::Evidence)?;
     assert!(matches!(
-        parent.create_child(&child_name),
+        parent.create_child(&child_name, LogsAccess::Evidence),
         Err(CreateRefusal::AlreadyExists)
     ));
     let same = open_directory(
@@ -523,6 +579,7 @@ fn native_private_child_creation_is_exclusive_and_never_adopts_unknown_evidence(
         parent.parent_still_private(&user)?,
         &shared_name,
         &shared_acl,
+        LogsAccess::Evidence,
     )?;
     assert_eq!(
         private_snapshot(&shared, &user),
@@ -530,7 +587,7 @@ fn native_private_child_creation_is_exclusive_and_never_adopts_unknown_evidence(
     );
     assert!(PrivateParentForCreate::open(&fixture_path.join("shared-parent")).is_err());
     assert!(matches!(
-        parent.open_private_child_or_create(&shared_name),
+        parent.open_private_child_or_create(&shared_name, LogsAccess::Evidence),
         Err(CreateRefusal::BeforeRequest(_))
     ));
     let shared_after = open_directory(
@@ -560,6 +617,7 @@ fn native_private_child_creation_is_exclusive_and_never_adopts_unknown_evidence(
         parent.parent_still_private(&user)?,
         &proof_gap,
         &owned_descriptor,
+        LogsAccess::Evidence,
     )?;
     let expected_volume = fresh.identity.volume_serial;
     let expected_file_id = fresh.identity.file_id;
@@ -574,7 +632,7 @@ fn native_private_child_creation_is_exclusive_and_never_adopts_unknown_evidence(
     assert_eq!(preserved.identity.file_id, expected_file_id);
     assert_eq!(preserved.identity.volume_serial, expected_volume);
     assert!(matches!(
-        parent.create_child(&proof_gap),
+        parent.create_child(&proof_gap, LogsAccess::Evidence),
         Err(CreateRefusal::AlreadyExists)
     ));
     Ok(())

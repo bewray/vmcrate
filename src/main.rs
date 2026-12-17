@@ -31,8 +31,13 @@ fn execute_command(cmd: cli::Cmd, verbose: u8, quiet: bool) -> anyhow::Result<i3
     }
     let cmd = match cmd {
         cli::Cmd::State {
-            action: cli::StateAction::Prepare { state_root },
-        } => return Ok(commands::doctor::prepare_explicit_state_root(&state_root)),
+            action: cli::StateAction::Prepare { state_root, record },
+        } => {
+            return Ok(commands::doctor::prepare_explicit_state_root(
+                &state_root,
+                record,
+            ));
+        }
         cli::Cmd::Doctor {
             name: None,
             state_root: Some(path),
@@ -123,9 +128,7 @@ mod tests {
     #[cfg(not(windows))]
     use super::execute_command;
     use clap::Parser;
-    use vmcrate::cli::Cli;
-    #[cfg(not(windows))]
-    use vmcrate::cli::Cmd;
+    use vmcrate::cli::{Cli, Cmd};
 
     #[cfg(not(unix))]
     #[test]
@@ -166,6 +169,22 @@ mod tests {
     fn state_prepare_requires_explicit_scope() {
         assert!(Cli::try_parse_from(["vmcrate", "state"]).is_err());
         assert!(Cli::try_parse_from(["vmcrate", "state", "prepare"]).is_err());
+        assert!(Cli::try_parse_from(["vmcrate", "state", "prepare", "--record"]).is_err());
+        let parsed = Cli::try_parse_from([
+            "vmcrate",
+            "state",
+            "prepare",
+            "--state-root",
+            "explicit",
+            "--record",
+        ])
+        .unwrap();
+        assert!(matches!(
+            parsed.cmd,
+            Cmd::State {
+                action: vmcrate::cli::StateAction::Prepare { record: true, .. }
+            }
+        ));
         assert!(
             Cli::try_parse_from(["vmcrate", "state", "prepare", "--state-root", "explicit"])
                 .is_ok()
@@ -175,12 +194,15 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn state_prepare_returns_unsupported_without_startup() {
-        let command = Cmd::State {
-            action: vmcrate::cli::StateAction::Prepare {
-                state_root: "explicit".into(),
-            },
-        };
-        assert_eq!(execute_command(command, 0, false).unwrap(), 2);
+        for record in [false, true] {
+            let command = Cmd::State {
+                action: vmcrate::cli::StateAction::Prepare {
+                    state_root: "explicit".into(),
+                    record,
+                },
+            };
+            assert_eq!(execute_command(command, 0, false).unwrap(), 2);
+        }
     }
 
     #[cfg(not(windows))]

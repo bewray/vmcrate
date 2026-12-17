@@ -2,7 +2,8 @@
 //! No path-based fallback, log rotation, setup, or application routing.
 
 use super::*;
-use private_file::{PrivateFileParent, flush_file, regular_single_link_identity};
+use file_evidence::{flush_file, regular_single_link_identity};
+use private_file::PrivateFileParent;
 use std::io::{Read, Seek, SeekFrom, Write};
 use windows_sys::Wdk::Storage::FileSystem::FILE_NON_DIRECTORY_FILE;
 use windows_sys::Win32::Storage::FileSystem::{

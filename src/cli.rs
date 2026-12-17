@@ -455,6 +455,9 @@ pub enum StateAction {
         /// Existing private Windows directory (an absolute DOS path; no default).
         #[arg(long, value_name = "PATH")]
         state_root: std::path::PathBuf,
+        /// Exclusively create one fixed preparation receipt; never append to an existing file.
+        #[arg(long)]
+        record: bool,
     },
 }
 

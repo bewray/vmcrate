@@ -5,11 +5,10 @@ use super::*;
 
 #[path = "private_journal_io.rs"]
 mod private_journal_io;
+use file_evidence::{flush_file, regular_single_link_identity};
 use std::io::Write;
-use windows_sys::Wdk::Storage::FileSystem::{FILE_NON_DIRECTORY_FILE, NtFlushBuffersFileEx};
-use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE, FILE_WRITE_DATA, GetFileInformationByHandle,
-};
+use windows_sys::Wdk::Storage::FileSystem::FILE_NON_DIRECTORY_FILE;
+use windows_sys::Win32::Storage::FileSystem::{FILE_ADD_FILE, FILE_WRITE_DATA};
 
 const MAX_PRIVATE_PAYLOAD: usize = 1024 * 1024;
 
@@ -122,27 +121,6 @@ impl PrivateFileParent {
     }
 }
 
-pub(super) fn regular_single_link_identity(
-    file: &File,
-    expected_bytes: u64,
-) -> io::Result<DirectoryIdentity> {
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: File owns the live handle and info is an aligned output.
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let bytes = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
-    if info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0
-        || info.nNumberOfLinks != 1
-        || bytes != expected_bytes
-    {
-        return Err(unsupported(
-            "expected one ordinary file link with the recorded length",
-        ));
-    }
-    directory_identity(file)
-}
-
 /// One handle, no seek, path reopen or second write attempt after any error.
 /// The acknowledgement describes file flush only, not a durable directory entry.
 fn write_and_flush<W: Write>(
@@ -152,19 +130,6 @@ fn write_and_flush<W: Write>(
 ) -> io::Result<()> {
     writer.write_all(payload.0)?;
     flush(writer)
-}
-
-/// The native flush contract accepts FILE_WRITE_DATA; no GENERIC_WRITE
-/// upgrade or fallback. Flags zero requests the normal file flush.
-pub(super) fn flush_file(file: &File) -> io::Result<()> {
-    let mut info = IO_STATUS_BLOCK::default();
-    // SAFETY: File owns the live synchronous file handle; no flag
-    // parameters and one aligned writable result slot.
-    let status = unsafe { NtFlushBuffersFileEx(file.as_raw_handle(), 0, null(), 0, &mut info) };
-    if status != STATUS_SUCCESS {
-        return Err(io::Error::other("native file flush not confirmed"));
-    }
-    Ok(())
 }
 
 fn create_file_relative(

@@ -62,28 +62,93 @@ enum StatePreparation {
     Refused,
     Collision,
     Unverified,
+    Record {
+        logs_created: bool,
+        outcome: StateRecord,
+    },
+}
+
+#[cfg(windows)]
+enum StateRecord {
+    Confirmed,
+    RefusedBeforeCreate,
+    Collision,
+    Unverified(RecordStage),
+}
+
+#[cfg(windows)]
+enum RecordStage {
+    Create,
+    VerifyEmpty,
+    Write,
+    Flush,
+    VerifyWritten,
+    ReadBack,
+}
+
+#[cfg(windows)]
+impl StateRecord {
+    fn status(&self) -> (&'static str, i32) {
+        use RecordStage::*;
+        match self {
+            Self::Confirmed => ("created_flushed_and_readback", 0),
+            Self::RefusedBeforeCreate => ("refused_before_create", 1),
+            Self::Collision => ("collision_no_retry", 1),
+            Self::Unverified(stage) => (
+                match stage {
+                    Create => "unverified_create_preserved",
+                    VerifyEmpty => "unverified_empty_proof_preserved",
+                    Write => "unverified_write_preserved",
+                    Flush => "unverified_flush_preserved",
+                    VerifyWritten => "unverified_written_proof_preserved",
+                    ReadBack => "unverified_readback_preserved",
+                },
+                1,
+            ),
+        }
+    }
 }
 
 /// Experimental opt-in: prepare only the fixed logs leaf below a verified
-/// existing Windows root, without initializing config, Ctx or logging.
-pub fn prepare_explicit_state_root(path: &std::path::Path) -> i32 {
+/// existing Windows root, and optionally create one preparation receipt.
+/// No initialization of the config, Ctx, general logger, or runtime.
+pub fn prepare_explicit_state_root(path: &std::path::Path, record: bool) -> i32 {
     #[cfg(windows)]
-    let (status, code) = match windows_state::prepare_logs(path) {
-        StatePreparation::Existing => ("existing_private", 0),
-        StatePreparation::Created => ("created_private", 0),
-        StatePreparation::Refused => ("refused", 1),
-        StatePreparation::Collision => ("collision_no_retry", 1),
-        StatePreparation::Unverified => ("unverified_preserved", 1),
+    let (status, record_status, code) = match windows_state::prepare_logs(path, record) {
+        StatePreparation::Existing => ("existing_private", "not_attempted", 0),
+        StatePreparation::Created => ("created_private", "not_attempted", 0),
+        StatePreparation::Refused => ("refused", "not_attempted", 1),
+        StatePreparation::Collision => ("collision_no_retry", "not_attempted", 1),
+        StatePreparation::Unverified => ("unverified_preserved", "not_attempted", 1),
+        StatePreparation::Record {
+            logs_created,
+            outcome,
+        } => {
+            let logs = if logs_created {
+                "created_private"
+            } else {
+                "existing_private"
+            };
+            let (record_status, code) = outcome.status();
+            (logs, record_status, code)
+        }
     };
     #[cfg(not(windows))]
-    let (status, code) = {
+    let (status, record_status, code) = {
         let _ = path;
-        ("unsupported", 2)
+        ("unsupported", "unsupported", 2)
     };
     println!("state_prepare_logs: {status}");
-    println!(
-        "scope: explicit existing root and logs only; no application state or durability claim"
-    );
+    if record {
+        println!("state_prepare_record: {record_status}");
+        println!(
+            "scope: only explicit root, logs, and fixed receipt; no application state or directory durability claim"
+        );
+    } else {
+        println!(
+            "scope: explicit existing root and logs only; no application state or durability claim"
+        );
+    }
     code
 }
 

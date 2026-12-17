@@ -395,16 +395,26 @@ fn private_empty_state_root_proves_process_owner_and_exact_protected_dacl()
         );
         assert!(!forbidden_startup.exists(), "doctor must not create state");
     }
-    let prepare = |path: &Path, code: i32, status: &str| -> io::Result<()> {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_vmcrate"))
+    let prepare = |path: &Path, code: i32, status: &str, record: Option<&str>| -> io::Result<()> {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_vmcrate"));
+        command
             .args(["state", "prepare", "--state-root"])
             .arg(path)
-            .env("VMCRATE_STATE_DIR", &forbidden_startup)
-            .output()?;
+            .env("VMCRATE_STATE_DIR", &forbidden_startup);
+        if record.is_some() {
+            command.arg("--record");
+        }
+        let output = command.output()?;
         assert_eq!(output.status.code(), Some(code));
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let expected = format!("state_prepare_logs: {status}");
-        assert_eq!(stdout.lines().next(), Some(expected.as_str()));
+        let mut expected = vec![format!("state_prepare_logs: {status}")];
+        if let Some(record) = record {
+            expected.push(format!("state_prepare_record: {record}"));
+            expected.push("scope: only explicit root, logs, and fixed receipt; no application state or directory durability claim".into());
+        } else {
+            expected.push("scope: explicit existing root and logs only; no application state or durability claim".into());
+        }
+        assert!(stdout.lines().eq(expected.iter().map(String::as_str)));
         assert!(
             output.stderr.is_empty(),
             "prepare must bypass normal startup"
@@ -412,26 +422,92 @@ fn private_empty_state_root_proves_process_owner_and_exact_protected_dacl()
         assert!(!forbidden_startup.try_exists()?);
         Ok(())
     };
-    prepare(&shared.0, 1, "refused")?;
-    prepare(&forbidden_startup, 1, "refused")?;
-    prepare(&no_absolute_scope, 1, "refused")?;
+    prepare(&shared.0, 1, "refused", None)?;
+    prepare(&forbidden_startup, 1, "refused", None)?;
+    prepare(&no_absolute_scope, 1, "refused", None)?;
+    for invalid in [&shared.0, &forbidden_startup, &no_absolute_scope] {
+        prepare(invalid, 1, "refused", Some("not_attempted"))?;
+    }
     assert!(!shared.0.join("logs").try_exists()?);
     let logs = private.0.join("logs");
     assert!(!logs.try_exists()?);
-    prepare(&private.0, 0, "created_private")?;
+    prepare(&private.0, 0, "created_private", None)?;
     let first =
         open_checked_directory_with_access(&logs, false, FILE_READ_ATTRIBUTES | READ_CONTROL)?;
     assert_eq!(private_snapshot(&first, &user), Ok(()));
-    prepare(&private.0, 0, "existing_private")?;
+    prepare(&private.0, 0, "existing_private", None)?;
     let second =
         open_checked_directory_with_access(&logs, false, FILE_READ_ATTRIBUTES | READ_CONTROL)?;
     assert_eq!(first.identity, second.identity);
     assert_eq!(private_snapshot(&second, &user), Ok(()));
     assert_eq!(std::fs::read_dir(&logs)?.count(), 0);
-    drop(first);
-    drop(second);
-    // Only the known empty directory of this newly created fixture.
-    std::fs::remove_dir(&logs)?;
+
+    const RECORD: &[u8] = b"{\"schema\":1,\"event\":\"private_logs_prepared\"}\n";
+    const LEAF: &str = "state-prepare.v1.jsonl";
+    let inspect = |parent: &HeldDirectory, expected: &[u8]| -> io::Result<[u8; 16]> {
+        let mut file = open_owned_fixture_file(parent, &user, LEAF, FixtureOpen::ReadRecord)?;
+        let mut bytes = Vec::new();
+        (&mut file)
+            .take(expected.len() as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        assert_eq!(bytes, expected);
+        fixture_file_identity(parent, &file)
+    };
+
+    prepare(
+        &private.0,
+        0,
+        "existing_private",
+        Some("created_flushed_and_readback"),
+    )?;
+    let record_id = inspect(&second, RECORD)?;
+    prepare(
+        &private.0,
+        1,
+        "existing_private",
+        Some("collision_no_retry"),
+    )?;
+    assert_eq!(inspect(&second, RECORD)?, record_id);
+    prepare(&private.0, 0, "existing_private", None)?;
+    assert_eq!(inspect(&second, RECORD)?, record_id);
+    let still =
+        open_checked_directory_with_access(&logs, false, FILE_READ_ATTRIBUTES | READ_CONTROL)?;
+    assert_eq!(still.identity, second.identity);
+    assert_eq!(std::fs::read_dir(&logs)?.count(), 1);
+
+    let new_root = create_fixture_directory(root.0.join("record-new-root"), &user, false)?;
+    prepare(
+        &new_root.0,
+        0,
+        "created_private",
+        Some("created_flushed_and_readback"),
+    )?;
+    let new_logs = open_checked_directory_with_access(
+        &new_root.0.join("logs"),
+        false,
+        FILE_READ_ATTRIBUTES | READ_CONTROL,
+    )?;
+    assert_ne!(inspect(&new_logs, RECORD)?, record_id);
+
+    let empty_root = create_fixture_directory(root.0.join("record-empty-collision"), &user, false)?;
+    prepare(&empty_root.0, 0, "created_private", None)?;
+    let empty_logs = open_checked_directory_with_access(
+        &empty_root.0.join("logs"),
+        false,
+        FILE_GENERIC_WRITE | READ_CONTROL,
+    )?;
+    let empty_leaf = open_owned_fixture_file(&empty_logs, &user, LEAF, FixtureOpen::CreateLock)?;
+    let empty_id = fixture_file_identity(&empty_logs, &empty_leaf)?;
+    drop(empty_leaf);
+    prepare(
+        &empty_root.0,
+        1,
+        "existing_private",
+        Some("collision_no_retry"),
+    )?;
+    assert_eq!(inspect(&empty_logs, b"")?, empty_id);
+    // Leave only the owned synthetic files on the disposable runner. The
+    // test, like the command, does not remove a record to obtain a retry.
 
     let read_access = FILE_READ_ATTRIBUTES | READ_CONTROL;
     let private = open_checked_directory_with_access(&private.0, false, read_access)?;
@@ -705,6 +781,7 @@ fn native_private_mount_relationships_distinguish_ancestor_from_sibling() -> io:
 enum FixtureOpen {
     CreateReplacementStage,
     ReadReplacement,
+    ReadRecord,
     CreateLock,
     OpenLock,
 }
