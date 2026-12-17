@@ -14,6 +14,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tracing_subscriber::Layer;
 use tracing_subscriber::fmt::format::{Format, Writer};
 use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
@@ -342,18 +343,28 @@ pub fn audit(event: &str, subject: &str, detail: &str) {
     let Some(path) = AUDIT_PATH.get() else {
         return;
     };
-    let _ = append_audit_line(path, event, subject, detail);
+    static REPORTED: AtomicBool = AtomicBool::new(false);
+    report_append_failure(
+        "audit",
+        &REPORTED,
+        append_audit_line(path, event, subject, detail),
+    );
 }
 
-/// The pure worker behind `audit` — testable against a temp file.
+/// Append one redacted audit record with the platform privacy checks.
 pub fn append_audit_line(path: &Path, event: &str, subject: &str, detail: &str) -> Result<()> {
-    let ts = jiff::Zoned::now()
-        .strftime("%Y-%m-%dT%H:%M:%S%z")
-        .to_string();
-    let line = format!("{ts} {event} {} {}\n", one_line(subject), one_line(detail));
-    let mut f = host::open_append(path, 0o600)?;
-    f.write_all(line.as_bytes())?;
+    let mut file = host::open_append(path, 0o600)?;
+    file.write_all(render_audit_line(event, subject, detail).as_bytes())?;
     Ok(())
+}
+
+fn render_audit_line(event: &str, subject: &str, detail: &str) -> String {
+    let now = jiff::Zoned::now();
+    let ts = now.strftime("%Y-%m-%dT%H:%M:%S%z");
+    let event = one_line(event);
+    let subject = one_line(subject);
+    let detail = one_line(detail);
+    format!("{ts} {event} {subject} {detail}\n")
 }
 
 /// Append one structured JSONL event (guest activity, egress decisions).
@@ -361,10 +372,26 @@ pub fn event(kind: &str, subject: &str, fields: &[(&str, &str)]) {
     let Some(path) = EVENTS_PATH.get() else {
         return;
     };
-    let _ = append_event_line(path, kind, subject, fields);
+    static REPORTED: AtomicBool = AtomicBool::new(false);
+    report_append_failure(
+        "events",
+        &REPORTED,
+        append_event_line(path, kind, subject, fields),
+    );
 }
 
-/// The pure worker behind `event` — testable against a temp file.
+// Suppress floods and omit paths, payloads and OS error strings from the warning.
+fn report_append_failure(stream: &'static str, reported: &AtomicBool, result: Result<()>) {
+    if let Err(error) = result
+        && !reported.swap(true, Ordering::Relaxed)
+    {
+        let io_kind = error
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind);
+        tracing::warn!(target: "vmcrate::logging", stream, ?io_kind, "Private log append failed");
+    }
+}
+
 #[cfg(unix)]
 const EVENTS_MAX_BYTES: u64 = 8 * 1024 * 1024;
 #[cfg(unix)]
@@ -380,21 +407,7 @@ pub fn append_event_line(
     subject: &str,
     fields: &[(&str, &str)],
 ) -> Result<()> {
-    let mut object = serde_json::Map::new();
-    object.insert(
-        "ts".into(),
-        jiff::Zoned::now()
-            .strftime("%Y-%m-%dT%H:%M:%S%z")
-            .to_string()
-            .into(),
-    );
-    object.insert("epoch".into(), jiff::Timestamp::now().as_second().into());
-    object.insert("kind".into(), kind.into());
-    object.insert("subject".into(), crate::secrets::redact(subject).into());
-    for (key, value) in fields {
-        object.insert((*key).into(), crate::secrets::redact(value).into());
-    }
-    let line = serde_json::to_string(&object)?;
+    let payload = render_event_line(kind, subject, fields)?;
     let _guard = EVENTS_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -404,10 +417,34 @@ pub fn append_event_line(
         let _ = fs::rename(path, &rotated);
     }
     let mut file = host::open_append_nofollow(path, 0o600)?;
-    let mut payload = line.into_bytes();
-    payload.push(b'\n');
     file.write_all(&payload)?;
     Ok(())
+}
+
+#[cfg(any(unix, test))]
+fn render_event_line(kind: &str, subject: &str, fields: &[(&str, &str)]) -> Result<Vec<u8>> {
+    let mut object = serde_json::Map::new();
+    object.insert(
+        "ts".into(),
+        jiff::Zoned::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%z")
+            .to_string()
+            .into(),
+    );
+    object.insert("epoch".into(), jiff::Timestamp::now().as_second().into());
+    object.insert("kind".into(), crate::secrets::redact(kind).into());
+    object.insert("subject".into(), crate::secrets::redact(subject).into());
+    for (key, value) in fields {
+        if !matches!(*key, "ts" | "epoch" | "kind" | "subject") {
+            object.insert(
+                crate::secrets::redact(key).into_owned(),
+                crate::secrets::redact(value).into(),
+            );
+        }
+    }
+    let mut payload = serde_json::to_vec(&object)?;
+    payload.push(b'\n');
+    Ok(payload)
 }
 
 /// Refuse unsupported private event logs before inspecting or mutating paths.
@@ -512,7 +549,93 @@ mod tests {
     }
 
     #[test]
+    fn append_failure_warns_once_without_raw_error() {
+        #[derive(Clone, Default)]
+        struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl Write for Capture {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().write(bytes)
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let capture = Capture::default();
+        let writer = capture.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let reported = AtomicBool::new(false);
+        tracing::subscriber::with_default(subscriber, || {
+            report_append_failure("events", &reported, Ok(()));
+            assert!(!reported.load(Ordering::Relaxed));
+            for _ in 0..2 {
+                report_append_failure(
+                    "events",
+                    &reported,
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "must-not-leak-path",
+                    )
+                    .into()),
+                );
+            }
+        });
+        let output = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(output.matches("Private log append failed").count(), 1);
+        assert!(output.contains("events"));
+        assert!(output.contains("PermissionDenied"));
+        assert!(!output.contains("must-not-leak-path"));
+    }
+
+    #[test]
     fn audit_line_is_redacted_and_single_line() {
+        crate::secrets::register("audit-fixture-secret");
+        let line = render_audit_line(
+            "secret_pushed\naudit-fixture-secret",
+            "sandbox-x",
+            "value audit-fixture-secret\nwith newline",
+        );
+        assert!(line.contains("secret_pushed *** sandbox-x value *** with newline"));
+        assert_eq!(line.lines().count(), 1);
+        assert!(line.ends_with('\n'));
+        assert!(!line.contains("audit-fixture-secret"));
+    }
+
+    #[test]
+    fn event_line_is_json_and_redacted() {
+        crate::secrets::register("event-fixture-secret");
+        let line = render_event_line(
+            "egress-event-fixture-secret",
+            "sandbox-event-fixture-secret",
+            &[
+                ("reason-event-fixture-secret", "token event-fixture-secret"),
+                ("kind", "override"),
+                ("epoch", "override"),
+            ],
+        )
+        .unwrap();
+        assert!(line.ends_with(b"\n"));
+        assert_eq!(line.iter().filter(|&&byte| byte == b'\n').count(), 1);
+        let value: serde_json::Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(value["kind"], "egress-***");
+        assert_eq!(value["subject"], "sandbox-***");
+        assert_eq!(value["reason-***"], "token ***");
+        assert!(value["epoch"].is_i64());
+        assert!(
+            !String::from_utf8(line)
+                .unwrap()
+                .contains("event-fixture-secret")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_audit_write_is_redacted_single_line_and_private() {
         crate::secrets::register("s3cr3t-value");
         let dir = tmp_dir("audit");
         let path = dir.join("audit.log");
@@ -538,8 +661,9 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
-    fn event_line_is_json_and_redacted() {
+    fn unix_event_write_is_json_redacted_and_private() {
         crate::secrets::register("s3cr3t-value");
         let dir = tmp_dir("event");
         let path = dir.join("events.jsonl");
