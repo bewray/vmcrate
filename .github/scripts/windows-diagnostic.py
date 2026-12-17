@@ -242,15 +242,25 @@ def report():
                 "filtered": scope["target_count"] - planned,
             }
         )
-        displayed_status = "incomplete" if status == "pass" and not healthy_receipt else status
+        names = receipt.get("failed_tests")
+        valid_failed_receipt = (
+            status == "fail" and receipt.get("planned") == planned
+            and receipt.get("exit") == 101 and receipt.get("timeout") is False
+            and isinstance(names, list) and 0 < len(names) <= planned
+            and numbers == {
+                "passed": planned - len(names), "failed": len(names), "ignored": 0,
+                "filtered": scope["target_count"] - planned,
+            }
+            and all(isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_:]+", name)
+                    and name in scope["tests"] for name in names)
+            and len(set(names)) == len(names)
+        )
+        valid_receipt = healthy_receipt or valid_failed_receipt
+        displayed_status = "incomplete" if status in ("pass", "fail") and not valid_receipt else status
         say(f"| {scope['id']} ({scope['target']}) | {planned} | {displayed_status} | "
             + " | ".join("—" if n == "None" else n for n in counts) + " |")
         unhealthy |= not healthy_receipt
-        names = receipt.get("failed_tests")
-        if (status == "fail" and isinstance(names, list) and len(names) == numbers.get("failed")
-                and all(isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_:]+", name)
-                        and name in scope["tests"] for name in names)
-                and len(set(names)) == len(names)):
+        if valid_failed_receipt:
             failed_tests.extend({"group": scope["id"], "test": name} for name in sorted(names))
     write_json(ROOT / "failed-tests.json", failed_tests)
     if failed_tests:
