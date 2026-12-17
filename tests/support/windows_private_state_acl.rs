@@ -624,20 +624,43 @@ fn native_private_mount_relationships_distinguish_ancestor_from_sibling() -> io:
     let protected = checked_child(OsStr::new("protected-fixture"))?;
     let sibling = checked_child(OsStr::new("sibling-fixture"))?;
     assert_ne!(protected.identity, sibling.identity);
-    let target_parent = [&parent.0.identity];
-    let protected_path = [&parent.0.identity, &protected.identity];
-    let target_sibling = [&parent.0.identity, &sibling.identity];
+    use super::mount_evidence::{DirectoryId, Relationship, compare};
 
-    // The boundary is symmetric: neither targeting the protected leaf itself
-    // nor targeting its enclosing parent is disjoint. Sibling disjointness is
-    // not an allow verdict (other checks are deliberately outside this test).
-    let intersects = |left: &[&super::DirectoryIdentity], right: &[&super::DirectoryIdentity]| {
-        left.starts_with(right) || right.starts_with(left)
+    let parse_id = |held: &HeldDirectory| -> io::Result<DirectoryId> {
+        DirectoryId::from_fixed_volume(
+            &fixed_volume_guid(held)?,
+            held.identity.volume_serial,
+            held.identity.file_id,
+        )
+        .ok_or_else(|| io::Error::other("incomplete directory identity evidence"))
     };
-    assert!(intersects(&protected_path, &protected_path));
-    assert!(intersects(&target_parent, &protected_path));
-    assert!(intersects(&protected_path, &target_parent));
-    assert!(!intersects(&target_sibling, &protected_path));
+    let anchor = parse_id(&parent.0)?;
+    let parent_chain = [anchor];
+    let protected_chain = [anchor, parse_id(&protected)?];
+    let sibling_chain = [anchor, parse_id(&sibling)?];
+
+    // These chains were made by relative open from the same held parent.
+    // Sibling disjointness is not permission to mount.
+    assert_eq!(
+        compare(anchor, &protected_chain, &protected_chain),
+        Relationship::Same
+    );
+    assert_eq!(
+        compare(anchor, &parent_chain, &protected_chain),
+        Relationship::CandidateAncestor
+    );
+    assert_eq!(
+        compare(anchor, &protected_chain, &parent_chain),
+        Relationship::CandidateDescendant
+    );
+    assert_eq!(
+        compare(anchor, &sibling_chain, &protected_chain),
+        Relationship::Disjoint
+    );
+    assert_eq!(
+        compare(protected_chain[1], &sibling_chain, &protected_chain),
+        Relationship::Indeterminate
+    );
     Ok(())
 }
 

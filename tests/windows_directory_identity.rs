@@ -7,6 +7,8 @@
 
 #![cfg(windows)]
 
+#[path = "support/windows_mount_evidence.rs"]
+mod mount_evidence;
 #[path = "support/windows_private_state_acl.rs"]
 mod private_state_acl;
 #[path = "support/windows_relative_directory.rs"]

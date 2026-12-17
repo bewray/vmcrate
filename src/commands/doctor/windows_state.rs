@@ -2,7 +2,6 @@
 //! no re-open by path, and no statement about descendants or future changes.
 
 use super::StateRootSnapshot;
-use std::ffi::c_void;
 use std::fs::File;
 use std::io;
 use std::mem::offset_of;
@@ -14,20 +13,17 @@ use std::ptr::{null, null_mut};
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
-    FileFsDeviceInformation, NtCreateFile, NtQueryVolumeInformationFile,
+    FileFsDeviceInformation, NtCreateFile, NtQuerySecurityObject, NtQueryVolumeInformationFile,
 };
 use windows_sys::Wdk::System::SystemServices::{
     FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE, FILE_REMOVABLE_MEDIA,
 };
 use windows_sys::Win32::Foundation::{
-    INVALID_HANDLE_VALUE, LocalFree, OBJ_DONT_REPARSE, RtlNtStatusToDosError, STATUS_SUCCESS,
-    UNICODE_STRING,
+    INVALID_HANDLE_VALUE, OBJ_DONT_REPARSE, RtlNtStatusToDosError, STATUS_SUCCESS, UNICODE_STRING,
 };
-use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
-    GetSecurityDescriptorControl, GetSecurityDescriptorLength, GetTokenInformation, IsValidAcl,
-    IsValidSecurityDescriptor, IsValidSid, OWNER_SECURITY_INFORMATION, PSID, SE_DACL_PRESENT,
+    GetTokenInformation, IsValidAcl, IsValidSid, OWNER_SECURITY_INFORMATION, PSID, SE_DACL_PRESENT,
     SE_DACL_PROTECTED, SE_SELF_RELATIVE, SECURITY_DESCRIPTOR_RELATIVE, TOKEN_QUERY, TOKEN_USER,
     TokenUser,
 };
@@ -39,7 +35,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     SYNCHRONIZE, VOLUME_NAME_GUID, VOLUME_NAME_NT,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
-use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
+use windows_sys::Win32::System::SystemServices::{
+    ACCESS_ALLOWED_ACE_TYPE, SECURITY_DESCRIPTOR_REVISION,
+};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::System::WindowsProgramming::FILE_OPENED;
 
@@ -224,6 +222,15 @@ fn ordinary_ntfs_directory_handle(file: File) -> io::Result<HeldDirectory> {
         return Err(unsupported("state root handle must refer to NTFS"));
     }
 
+    let identity = directory_identity(&file)?;
+    Ok(HeldDirectory {
+        handle: file,
+        identity,
+    })
+}
+
+fn directory_identity(file: &File) -> io::Result<DirectoryIdentity> {
+    let handle = file.as_raw_handle();
     let mut info = FILE_ID_INFO::default();
     // SAFETY: the same File still owns the handle. FileIdInfo selects
     // FILE_ID_INFO and the pointer is aligned and writable for that struct.
@@ -241,12 +248,9 @@ fn ordinary_ntfs_directory_handle(file: File) -> io::Result<HeldDirectory> {
     if info.FileId.Identifier == [0; 16] {
         return Err(unsupported("unverified directory identity"));
     }
-    Ok(HeldDirectory {
-        handle: file,
-        identity: DirectoryIdentity {
-            volume_serial: info.VolumeSerialNumber,
-            file_id: info.FileId.Identifier,
-        },
+    Ok(DirectoryIdentity {
+        volume_serial: info.VolumeSerialNumber,
+        file_id: info.FileId.Identifier,
     })
 }
 
@@ -439,16 +443,6 @@ impl HeldWalk {
     }
 }
 
-struct LocalAllocation(*mut c_void);
-
-impl Drop for LocalAllocation {
-    fn drop(&mut self) {
-        // SAFETY: all instances are non-null allocations returned by Win32
-        // functions that transfer ownership with a LocalFree contract.
-        unsafe { LocalFree(self.0) };
-    }
-}
-
 fn covers<T>(base: *const T, bytes: usize, pointer: *const u8, width: usize) -> bool {
     pointer
         .addr()
@@ -529,61 +523,99 @@ enum SnapshotError {
     NotOwnerOnly,
 }
 
-fn private_snapshot(dir: &HeldDirectory, user: &ProcessUser) -> Result<(), SnapshotError> {
-    let mut descriptor = null_mut();
-    let mut owner = null_mut();
-    let mut acl = null_mut();
-    // SAFETY: same open directory handle used to obtain FILE_ID_INFO; all
-    // requested output pointers are writable. Owner/DACL are descriptor slices.
-    if unsafe {
-        GetSecurityInfo(
-            dir.handle.as_raw_handle(),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-            &mut owner,
-            null_mut(),
-            &mut acl,
-            null_mut(),
-            &mut descriptor,
-        )
-    } != 0
-        || descriptor.is_null()
-    {
-        return Err(SnapshotError::DescriptorUnavailable);
-    }
-    let _allocation = LocalAllocation(descriptor);
-    let mut control = 0;
-    let mut revision = 0;
-    // SAFETY: successful GetSecurityInfo returned a live descriptor buffer.
-    let bytes = unsafe {
-        if IsValidSecurityDescriptor(descriptor) == 0
-            || GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) == 0
-            || control & SE_SELF_RELATIVE == 0
-        {
+// Support only a complete owner+DACL descriptor within this explicit policy
+// limit. Never retry with a larger buffer or use a partial kernel result.
+const DESCRIPTOR_LIMIT: usize = 4096;
+
+struct DescriptorBuffer([u32; DESCRIPTOR_LIMIT / size_of::<u32>()]);
+
+impl DescriptorBuffer {
+    fn bytes(&self, len: usize) -> Result<&[u8], SnapshotError> {
+        if !(size_of::<SECURITY_DESCRIPTOR_RELATIVE>()..=DESCRIPTOR_LIMIT).contains(&len) {
             return Err(SnapshotError::DescriptorInvalid);
         }
-        GetSecurityDescriptorLength(descriptor) as usize
-    };
-    if !(size_of::<SECURITY_DESCRIPTOR_RELATIVE>()..=4096).contains(&bytes)
-        || sid_width(descriptor, bytes, owner).is_none()
+        // SAFETY: the aligned buffer owns this many initialized bytes even
+        // prior to the kernel call; len is bounded by the entire buffer.
+        Ok(unsafe { std::slice::from_raw_parts(self.0.as_ptr().cast(), len) })
+    }
+}
+
+fn descriptor_offset(bytes: &[u8], offset: u32) -> Result<usize, SnapshotError> {
+    let offset = offset as usize;
+    if !(size_of::<SECURITY_DESCRIPTOR_RELATIVE>()..bytes.len()).contains(&offset)
+        || !offset.is_multiple_of(4)
     {
         return Err(SnapshotError::DescriptorInvalid);
     }
+    Ok(offset)
+}
+
+fn owner_and_dacl(bytes: &[u8]) -> Result<(PSID, *const ACL), SnapshotError> {
+    if bytes.len() < size_of::<SECURITY_DESCRIPTOR_RELATIVE>()
+        || !bytes
+            .as_ptr()
+            .cast::<SECURITY_DESCRIPTOR_RELATIVE>()
+            .is_aligned()
+    {
+        return Err(SnapshotError::DescriptorInvalid);
+    }
+    // SAFETY: the aligned, initialized fixed header is in bounds; all fields
+    // are integers. No relative offset is dereferenced in this read.
+    let header = unsafe { &*bytes.as_ptr().cast::<SECURITY_DESCRIPTOR_RELATIVE>() };
+    if u32::from(header.Revision) != SECURITY_DESCRIPTOR_REVISION
+        || header.Control & SE_SELF_RELATIVE == 0
+        || header.Group != 0
+        || header.Sacl != 0
+    {
+        return Err(SnapshotError::DescriptorInvalid);
+    }
+    let owner = bytes[descriptor_offset(bytes, header.Owner)?..]
+        .as_ptr()
+        .cast_mut()
+        .cast();
+    if sid_width(bytes.as_ptr(), bytes.len(), owner).is_none() {
+        return Err(SnapshotError::DescriptorInvalid);
+    }
+    if header.Control & (SE_DACL_PRESENT | SE_DACL_PROTECTED) != SE_DACL_PRESENT | SE_DACL_PROTECTED
+        || header.Dacl == 0
+    {
+        return Err(SnapshotError::NotProtected);
+    }
+    let acl = bytes[descriptor_offset(bytes, header.Dacl)?..]
+        .as_ptr()
+        .cast::<ACL>();
+    Ok((owner, acl))
+}
+
+fn private_snapshot(dir: &HeldDirectory, user: &ProcessUser) -> Result<(), SnapshotError> {
+    let mut descriptor = DescriptorBuffer([0; DESCRIPTOR_LIMIT / size_of::<u32>()]);
+    let mut returned = 0;
+    // SAFETY: the held directory supplied the same FILE_ID_INFO and was
+    // opened for READ_CONTROL. The aligned output is writable and bounded.
+    let status = unsafe {
+        NtQuerySecurityObject(
+            dir.handle.as_raw_handle(),
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            descriptor.0.as_mut_ptr().cast(),
+            DESCRIPTOR_LIMIT as u32,
+            &mut returned,
+        )
+    };
+    if status != STATUS_SUCCESS {
+        return Err(SnapshotError::DescriptorUnavailable);
+    }
+    let bytes = descriptor.bytes(returned as usize)?;
+    let (owner, acl) = owner_and_dacl(bytes)?;
     // SAFETY: both SIDs were validated, bounded and remain alive.
     if unsafe { EqualSid(owner, user.sid) } == 0 {
         return Err(SnapshotError::OwnerNotProcessUser);
     }
-    if control & (SE_DACL_PRESENT | SE_DACL_PROTECTED) != SE_DACL_PRESENT | SE_DACL_PROTECTED
-        || acl.is_null()
-    {
-        return Err(SnapshotError::NotProtected);
-    }
-    if !acl.is_aligned() || !covers(descriptor, bytes, acl.cast(), size_of::<ACL>()) {
+    if !acl.is_aligned() || !covers(bytes.as_ptr(), bytes.len(), acl.cast(), size_of::<ACL>()) {
         return Err(SnapshotError::DescriptorInvalid);
     }
     // SAFETY: the aligned ACL header was bounded before dereference.
     let (acl_bytes, ace_count) = unsafe { ((*acl).AclSize as usize, (*acl).AceCount) };
-    if acl_bytes < size_of::<ACL>() || !covers(descriptor, bytes, acl.cast(), acl_bytes) {
+    if acl_bytes < size_of::<ACL>() || !covers(bytes.as_ptr(), bytes.len(), acl.cast(), acl_bytes) {
         return Err(SnapshotError::DescriptorInvalid);
     }
     // SAFETY: the entire advertised ACL is live and bounded.
@@ -635,6 +667,49 @@ fn private_snapshot(dir: &HeldDirectory, user: &ProcessUser) -> Result<(), Snaps
     Ok(())
 }
 
+// Holding a successful proof keeps every opened ancestor and the exact
+// verified leaf open. There is deliberately no accessor for a path or handle,
+// no write authorization, and no guarantee about later ACL/namespace changes.
+struct VerifiedPrivateDirectory {
+    walk: HeldWalk,
+}
+
+impl VerifiedPrivateDirectory {
+    fn verify(walk: HeldWalk) -> Result<Self, SnapshotError> {
+        let dir = walk
+            .directories
+            .last()
+            .ok_or(SnapshotError::DescriptorUnavailable)?;
+        if !is_ordinary_directory(&dir.handle).unwrap_or(false) {
+            return Err(SnapshotError::DescriptorUnavailable);
+        }
+        let user = process_user().map_err(|_| SnapshotError::DescriptorUnavailable)?;
+        let result = private_snapshot(dir, &user);
+        // Keep even negative replies tied to the same ordinary object and
+        // the same fixed local DOS walk. A moved drive is not evidence.
+        if !walk.still_direct()
+            || !walk.directories.iter().all(|dir| {
+                is_ordinary_directory(&dir.handle).unwrap_or(false)
+                    && directory_identity(&dir.handle).is_ok_and(|id| id == dir.identity)
+            })
+        {
+            return Err(SnapshotError::DescriptorUnavailable);
+        }
+        result?;
+        Ok(Self { walk })
+    }
+
+    fn state_snapshot(&self) -> StateRootSnapshot {
+        // The metadata report cannot turn this capability into later access.
+        // Keep ownership of the verified handles until the report is chosen.
+        if self.walk.still_direct() {
+            StateRootSnapshot::Verified
+        } else {
+            StateRootSnapshot::Unavailable
+        }
+    }
+}
+
 pub(super) fn inspect(path: &Path) -> StateRootSnapshot {
     let path = match parse_explicit_dos(path) {
         Ok(path) => path,
@@ -647,18 +722,8 @@ pub(super) fn inspect(path: &Path) -> StateRootSnapshot {
         }
         Err(_) => return StateRootSnapshot::Unavailable,
     };
-    let (Some(dir), Ok(user)) = (walk.directories.last(), process_user()) else {
-        return StateRootSnapshot::Unavailable;
-    };
-    if !is_ordinary_directory(&dir.handle).unwrap_or(false) {
-        return StateRootSnapshot::Unavailable;
-    }
-    let result = private_snapshot(dir, &user);
-    if !is_ordinary_directory(&dir.handle).unwrap_or(false) || !walk.still_direct() {
-        return StateRootSnapshot::Unavailable;
-    }
-    match result {
-        Ok(()) => StateRootSnapshot::Verified,
+    match VerifiedPrivateDirectory::verify(walk) {
+        Ok(proof) => proof.state_snapshot(),
         Err(SnapshotError::DescriptorUnavailable | SnapshotError::DescriptorInvalid) => {
             StateRootSnapshot::Unavailable
         }
@@ -668,8 +733,53 @@ pub(super) fn inspect(path: &Path) -> StateRootSnapshot {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_explicit_dos;
+    use super::*;
     use std::path::Path;
+
+    #[test]
+    fn bounded_descriptor_rejects_partial_or_missing_relative_fields() {
+        let buffer = DescriptorBuffer([0; DESCRIPTOR_LIMIT / size_of::<u32>()]);
+        assert!(buffer.bytes(DESCRIPTOR_LIMIT + 1).is_err());
+        assert!(
+            buffer
+                .bytes(size_of::<SECURITY_DESCRIPTOR_RELATIVE>() - 1)
+                .is_err()
+        );
+        let header_only = buffer
+            .bytes(size_of::<SECURITY_DESCRIPTOR_RELATIVE>())
+            .unwrap();
+        assert_eq!(
+            owner_and_dacl(header_only),
+            Err(SnapshotError::DescriptorInvalid)
+        );
+        assert!(descriptor_offset(header_only, u32::MAX).is_err());
+        assert!(descriptor_offset(header_only, 4).is_err());
+    }
+
+    #[test]
+    fn bounded_descriptor_reads_only_the_requested_owner_and_dacl() {
+        // Fixed self-relative descriptor, local-system SID and empty ACL.
+        // This verifies the kernel buffer parser only, not owner-only access.
+        let mut buffer = DescriptorBuffer([0; DESCRIPTOR_LIMIT / size_of::<u32>()]);
+        let control = SE_SELF_RELATIVE | SE_DACL_PROTECTED | SE_DACL_PRESENT;
+        buffer.0[0] = u32::from(control) << 16 | SECURITY_DESCRIPTOR_REVISION;
+        buffer.0[1] = 20;
+        buffer.0[4] = 32;
+        buffer.0[5] = 0x0000_0101;
+        buffer.0[6] = 0x0500_0000;
+        buffer.0[7] = 18;
+        buffer.0[8] = 0x0008_0002;
+        let bytes = buffer.bytes(40).unwrap();
+        let (owner, dacl) = owner_and_dacl(bytes).unwrap();
+        assert_eq!(owner.addr() - bytes.as_ptr().addr(), 20);
+        assert_eq!(dacl.addr() - bytes.as_ptr().addr(), 32);
+
+        // A returned incomplete SID cannot support authorization.
+        assert_eq!(
+            owner_and_dacl(buffer.bytes(30).unwrap()),
+            Err(SnapshotError::DescriptorInvalid)
+        );
+    }
 
     #[test]
     fn ordinary_dos_scope_parses_but_ambiguous_names_fail_before_any_io() {
