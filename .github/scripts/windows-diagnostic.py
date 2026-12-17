@@ -16,6 +16,7 @@ JOURNAL_TARGET = "windows_journal_directory_probe"
 JOURNAL_PROBE = "journal_directory_open_and_flush_are_distinct_observations"
 INTEGRATION = {"hidden_worker", "operation_locks", "run", "runs", "tui_background", "workspace", JOURNAL_TARGET, "windows_directory_identity"}
 BROKER_NOT_RUN = "sandbox_broker::provider_transport_tests::"
+OUTCOME = re.compile(r"^test ([A-Za-z0-9_:]+) \.\.\. (ok|FAILED)$", re.M)
 TEST = re.compile(r"^(\S+): test$", re.M)
 TOTAL = re.compile(r"^(\d+) tests?, \d+ benchmarks?$", re.M)
 RESULT = re.compile(
@@ -134,6 +135,15 @@ def inventory():
     say(f"Partial diagnostic inventory: {len(targets)} native harnesses, {len(scopes)} planned groups.")
 
 
+def test_outcomes(output, tests):
+    """Accept exactly one result for every planned test, before captured output."""
+    header = re.split(r"^(?:failures:|successes:|test result:)", output, maxsplit=1, flags=re.M)[0]
+    rows = OUTCOME.findall(header)
+    if len(rows) != len(tests) or {name for name, _ in rows} != set(tests):
+        return None
+    return dict(rows)
+
+
 def execute(kind):
     if TAINT.exists():
         say("This runner may still have fixture descendants; no further tests will start.")
@@ -151,6 +161,7 @@ def execute(kind):
             scope["executable"], [*arguments, *tests], scope["id"], 75
         )
         matches = RESULT.findall(output)
+        outcomes = test_outcomes(output, tests)
         observed = {"passed": None, "failed": None, "ignored": None, "filtered": None}
         status = "timeout" if process["timeout"] else "incomplete"
         if len(matches) == 1:
@@ -160,6 +171,8 @@ def execute(kind):
             consistent = (
                 passed + failed == len(tests) and ignored == 0
                 and filtered == scope["target_count"] - len(tests)
+                and outcomes is not None
+                and sum(value == "FAILED" for value in outcomes.values()) == failed
             )
             if not process["timeout"] and consistent and process["exit"] == 0 and result == "ok" and failed == 0:
                 status = "pass"
@@ -167,6 +180,8 @@ def execute(kind):
                 status = "fail"
         write_json(ROOT / f"receipt-{scope['id']}.json", {
             "status": status, "planned": len(tests), "observed": observed, **process,
+            "failed_tests": (sorted(name for name, value in outcomes.items() if value == "FAILED")
+                             if status in ("pass", "fail") else None),
         })
         if status in ("timeout", "incomplete"):
             # We can reap the owned harness, not certify the state of its
@@ -209,6 +224,7 @@ def report():
     say("| Group | Planned | Result | Passed | Failed | Ignored |")
     say("|---|---:|---|---:|---:|---:|")
     unhealthy = bool(taint) or not plan["scopes"]
+    failed_tests = []
     for scope in plan["scopes"]:
         path = ROOT / f"receipt-{scope['id']}.json"
         not_run = "not_run (tainted)" if taint else "not_run"
@@ -220,6 +236,7 @@ def report():
         healthy_receipt = (
             status == "pass" and receipt.get("planned") == planned
             and receipt.get("exit") == 0 and receipt.get("timeout") is False
+            and receipt.get("failed_tests") == []
             and numbers == {
                 "passed": planned, "failed": 0, "ignored": 0,
                 "filtered": scope["target_count"] - planned,
@@ -229,6 +246,18 @@ def report():
         say(f"| {scope['id']} ({scope['target']}) | {planned} | {displayed_status} | "
             + " | ".join("—" if n == "None" else n for n in counts) + " |")
         unhealthy |= not healthy_receipt
+        names = receipt.get("failed_tests")
+        if (status == "fail" and isinstance(names, list) and len(names) == numbers.get("failed")
+                and all(isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_:]+", name)
+                        and name in scope["tests"] for name in names)
+                and len(set(names)) == len(names)):
+            failed_tests.extend({"group": scope["id"], "test": name} for name in sorted(names))
+    write_json(ROOT / "failed-tests.json", failed_tests)
+    if failed_tests:
+        say("")
+        say("### Confirmed failed tests (names only)")
+        for failure in failed_tests:
+            say(f"- {failure['group']}: `{failure['test']}`")
     doc_path = ROOT / "doc-receipt.json"
     if not doc_path.exists():
         say("Doc tests: NOT RUN (runner may be tainted)." if taint
