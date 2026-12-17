@@ -82,6 +82,21 @@ impl Binding {
     pub(crate) fn entropy(&self) -> [u8; HASH_LEN] {
         self.0
     }
+    pub(crate) fn for_immutable_entry(
+        &self,
+        generation: &[u8; 16],
+        file_id: &[u8; 16],
+    ) -> Result<Self, VaultError> {
+        if *generation == [0; 16] || *file_id == [0; 16] {
+            return Err(VaultError::Binding);
+        }
+        let mut digest = Sha256::new();
+        digest.update(b"bewray.vmcrate/windows-vault/immutable-secret-entry/v1\0");
+        digest.update(self.0);
+        digest.update(generation);
+        digest.update(file_id);
+        Ok(Self(digest.finalize().into()))
+    }
 }
 
 pub(crate) struct WipedBytes(Vec<u8>);
@@ -136,6 +151,9 @@ pub(crate) fn frame_ciphertext(ciphertext: &[u8]) -> Result<Vec<u8>, VaultError>
 /// Parse without allocating or calling DPAPI. The outer digest is an
 /// accidental corruption check; authenticity never relies on it.
 pub(crate) fn ciphertext(frame: &[u8]) -> Result<&[u8], VaultError> {
+    if !bounded_envelope_size(frame.len() as u64) {
+        return Err(VaultError::Envelope);
+    }
     decode_frame(
         frame,
         OUTER_MAGIC,
@@ -145,10 +163,20 @@ pub(crate) fn ciphertext(frame: &[u8]) -> Result<&[u8], VaultError> {
     )
 }
 
-pub(crate) fn frame_plaintext(binding: &Binding, value: &[u8]) -> Result<WipedBytes, VaultError> {
-    if !(1..=MAX_SECRET).contains(&value.len()) {
+pub(crate) fn check_payload_size(length: usize) -> Result<(), VaultError> {
+    if !(1..=MAX_SECRET).contains(&length) {
         return Err(VaultError::Payload);
     }
+    Ok(())
+}
+
+pub(crate) fn bounded_envelope_size(length: u64) -> bool {
+    (OUTER_HEADER as u64 + 1 + HASH_LEN as u64..=(OUTER_HEADER + MAX_CIPHERTEXT + HASH_LEN) as u64)
+        .contains(&length)
+}
+
+pub(crate) fn frame_plaintext(binding: &Binding, value: &[u8]) -> Result<WipedBytes, VaultError> {
+    check_payload_size(value.len())?;
     let mut frame = WipedBytes(Vec::with_capacity(INNER_HEADER + value.len() + HASH_LEN));
     frame.0.extend_from_slice(INNER_MAGIC);
     frame.0.extend_from_slice(&binding.0);
@@ -228,6 +256,34 @@ mod tests {
         }
         assert!(Binding::for_context(&same_volume, 7, &[0; 16], &[1; 12], &[3; 16]).is_err());
         assert!(Binding::for_context(&same_volume, 7, &[2; 16], &[1; 12], &[0; 16]).is_err());
+    }
+
+    #[test]
+    fn immutable_publication_separates_generation_exact_file_id_and_purpose() {
+        let baseline = binding(3);
+        let entry = baseline.for_immutable_entry(&[7; 16], &[9; 16]).unwrap();
+        for other in [
+            baseline.entropy(),
+            baseline
+                .for_immutable_entry(&[8; 16], &[9; 16])
+                .unwrap()
+                .entropy(),
+            baseline
+                .for_immutable_entry(&[7; 16], &[8; 16])
+                .unwrap()
+                .entropy(),
+            binding(4)
+                .for_immutable_entry(&[7; 16], &[9; 16])
+                .unwrap()
+                .entropy(),
+        ] {
+            assert_ne!(other, entry.entropy());
+        }
+        assert!(baseline.for_immutable_entry(&[0; 16], &[9; 16]).is_err());
+        assert!(baseline.for_immutable_entry(&[7; 16], &[0; 16]).is_err());
+        let sealed = frame_plaintext(&entry, b"synthetic immutable record").unwrap();
+        assert!(verify_plaintext(&baseline, sealed.bytes()).is_err());
+        assert!(verify_plaintext(&entry, sealed.bytes()).is_ok());
     }
 
     #[test]

@@ -14,6 +14,18 @@ use windows_sys::Win32::Security::Cryptography::{
 use windows_sys::Win32::Security::TOKEN_QUERY;
 use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
 
+#[path = "vault_publication.rs"]
+mod publication;
+
+#[derive(Clone, Copy)]
+enum SealDomain {
+    Primitive,
+    ImmutableEntry {
+        generation: [u8; 16],
+        file_id: [u8; 16],
+    },
+}
+
 /// Being able to prove a held root is not permission to store credentials
 /// in it. The caller still needs a separately enrolled vault/slot contract.
 struct HeldVaultContext<'root> {
@@ -22,7 +34,7 @@ struct HeldVaultContext<'root> {
 }
 
 impl HeldVaultContext<'_> {
-    fn binding(&self) -> Result<Binding, VaultError> {
+    fn binding(&self, domain: SealDomain) -> Result<Binding, VaultError> {
         require_process_identity()?;
         let owner = process_user().map_err(|_| VaultError::Binding)?;
         let root = verify_private_parent(self.root, &owner).map_err(|_| VaultError::Binding)?;
@@ -31,30 +43,45 @@ impl HeldVaultContext<'_> {
         // SAFETY: process_user bounds the live variable-width binary SID
         // inside its owned token output buffer. That owner outlives this call.
         let sid = unsafe { std::slice::from_raw_parts(owner.sid.cast::<u8>(), owner.width) };
-        Binding::for_context(
+        let binding = Binding::for_context(
             volume,
             root.identity.volume_serial,
             &root.identity.file_id,
             sid,
             &self.slot,
-        )
+        )?;
+        match domain {
+            SealDomain::Primitive => Ok(binding),
+            SealDomain::ImmutableEntry {
+                generation,
+                file_id,
+            } => binding.for_immutable_entry(&generation, &file_id),
+        }
     }
 
     fn seal(&self, value: &[u8]) -> Result<Vec<u8>, VaultError> {
-        let binding = self.binding()?;
+        self.seal_for(value, SealDomain::Primitive)
+    }
+
+    fn seal_for(&self, value: &[u8], domain: SealDomain) -> Result<Vec<u8>, VaultError> {
+        let binding = self.binding(domain)?;
         let mut frame = frame_plaintext(&binding, value)?;
         let protected = protect(frame.bytes_mut(), &binding)?;
-        if binding != self.binding()? {
+        if binding != self.binding(domain)? {
             return Err(VaultError::Binding);
         }
         frame_ciphertext(protected.bounded_bytes(MAX_CIPHERTEXT, VaultError::Protect)?)
     }
 
     fn unseal(&self, envelope: &[u8]) -> Result<WipedBytes, VaultError> {
+        self.unseal_for(envelope, SealDomain::Primitive)
+    }
+
+    fn unseal_for(&self, envelope: &[u8], domain: SealDomain) -> Result<WipedBytes, VaultError> {
         let cipher = ciphertext(envelope)?;
-        let binding = self.binding()?;
+        let binding = self.binding(domain)?;
         let plain = unprotect(cipher, &binding)?;
-        if binding != self.binding()? {
+        if binding != self.binding(domain)? {
             return Err(VaultError::Binding);
         }
         verify_plaintext(
