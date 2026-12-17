@@ -87,9 +87,19 @@ jobs:
       - run: cargo check --locked --all-targets
 
   windows-native-suite:
-    name: windows-2025 bounded diagnostics (partial; no Hyper-V)
+    name: ${{ matrix.runner }} bounded diagnostics (partial; no Hyper-V)
     if: github.event_name == 'push' && github.ref == 'refs/heads/ci/windows-native'
-    runs-on: windows-2025
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: X64
+            host: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            arch: ARM64
+            host: aarch64-pc-windows-msvc
     timeout-minutes: 85
     env:
       CARGO_TERM_COLOR: never
@@ -103,6 +113,23 @@ jobs:
         timeout-minutes: 5
         with:
           toolchain: 1.100.1
+      - name: Verify native Windows architecture before testing
+        timeout-minutes: 2
+        shell: pwsh
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+          EXPECTED_RUST_HOST: ${{ matrix.host }}
+          ACTIONS_RUNNER_ARCH: ${{ runner.arch }}
+        run: |
+          $actual = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToUpperInvariant()
+          if ($actual -cne $env:EXPECTED_ARCH -or $env:ACTIONS_RUNNER_ARCH -cne $env:EXPECTED_ARCH) {
+            throw "Native architecture mismatch: OS=$actual runner=$env:ACTIONS_RUNNER_ARCH expected=$env:EXPECTED_ARCH"
+          }
+          $rustVersion = rustc -vV
+          if ($LASTEXITCODE -ne 0 -or $rustVersion -cnotcontains "host: $env:EXPECTED_RUST_HOST") {
+            throw "Native Rust host does not match $env:EXPECTED_RUST_HOST"
+          }
+          Write-Host "Native Windows $actual; Rust host $env:EXPECTED_RUST_HOST"
       - name: Compile all targets; capture exact test executables
         id: compile
         timeout-minutes: 15
@@ -154,7 +181,7 @@ jobs:
         uses: actions/upload-artifact@v6
         timeout-minutes: 5
         with:
-          name: windows-native-receipts
+          name: windows-native-receipts-${{ matrix.arch }}
           path: windows-diagnostic/
           if-no-files-found: error
           retention-days: 14
