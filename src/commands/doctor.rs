@@ -149,6 +149,30 @@ pub fn prepare_explicit_state_root(path: &std::path::Path, record: bool) -> i32 
     code
 }
 
+/// Preview one Windows OpenSSH stanza using two explicit private authorities.
+pub fn preview_windows_ssh_config(
+    home: &std::path::Path,
+    state_root: &std::path::Path,
+    vm: &str,
+) -> Result<i32> {
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        let preview = windows_state::preview_ssh_config(home, state_root, vm)?;
+        std::io::stdout().lock().write_all(preview.as_bytes())?;
+        Ok(0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (home, state_root, vm);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "explicit NTFS SSH config preview requires Windows",
+        )
+        .into())
+    }
+}
+
 /// Print bounded host and VM health observations without changing state.
 pub fn run(ctx: &Ctx, raw_name: &str) -> Result<i32> {
     let name = ctx.normalize_name(raw_name)?;

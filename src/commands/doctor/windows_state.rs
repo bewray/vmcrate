@@ -8,6 +8,8 @@ use super::{StatePreparation, StateRecord, StateRootSnapshot};
 mod private_child;
 #[cfg(test)]
 mod recorded_run;
+mod ssh_config;
+pub(super) use ssh_config::preview_ssh_config;
 use std::fs::File;
 use std::io;
 use std::mem::offset_of;

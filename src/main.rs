@@ -30,6 +30,14 @@ fn execute_command(cmd: cli::Cmd, verbose: u8, quiet: bool) -> anyhow::Result<i3
         commands::run::require_private_run_storage()?;
     }
     let cmd = match cmd {
+        cli::Cmd::SshConfig {
+            action:
+                cli::SshConfigAction::Preview {
+                    home,
+                    state_root,
+                    vm,
+                },
+        } => return commands::doctor::preview_windows_ssh_config(&home, &state_root, &vm),
         cli::Cmd::State {
             action: cli::StateAction::Prepare { state_root, record },
         } => {
@@ -163,6 +171,38 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn ssh_config_preview_requires_two_explicit_authorities_and_an_exact_name() {
+        let flags = [
+            "--home",
+            "fake-home",
+            "--state-root",
+            "fake-state",
+            "--vm",
+            "guest",
+        ];
+        let command = ["vmcrate", "ssh-config", "preview"];
+        for missing in [0, 2, 4] {
+            let args = command
+                .into_iter()
+                .chain(flags.into_iter().enumerate().filter_map(|(index, value)| {
+                    (!(missing..=missing + 1).contains(&index)).then_some(value)
+                }));
+            assert!(Cli::try_parse_from(args).is_err());
+        }
+        let preview = Cli::try_parse_from(command.into_iter().chain(flags)).unwrap();
+        #[cfg(not(windows))]
+        {
+            let error = execute_command(preview.cmd, 0, true).unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                std::io::ErrorKind::Unsupported
+            );
+        }
+        #[cfg(windows)]
+        assert!(matches!(preview.cmd, Cmd::SshConfig { .. }));
     }
 
     #[test]

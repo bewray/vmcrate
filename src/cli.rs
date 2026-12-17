@@ -345,6 +345,12 @@ pub enum Cmd {
         #[command(subcommand)]
         action: StateAction,
     },
+    /// Preview an OpenSSH config edit from explicit Windows authority directories
+    SshConfig {
+        /// OpenSSH configuration operation (does not initialize application state).
+        #[command(subcommand)]
+        action: SshConfigAction,
+    },
     /// inspect a VM or inspect metadata of an explicit Windows state root
     Doctor {
         /// VM name to inspect
@@ -458,6 +464,23 @@ pub enum StateAction {
         /// Exclusively create one fixed preparation receipt; never append to an existing file.
         #[arg(long)]
         record: bool,
+    },
+}
+
+#[derive(Subcommand)]
+/// Read-only Windows OpenSSH configuration actions.
+pub enum SshConfigAction {
+    /// Print a checked snippet without writing or starting OpenSSH.
+    Preview {
+        /// Existing owner-private Windows home with an owner-private .ssh/config.
+        #[arg(long, value_name = "ABSOLUTE_DOS_PATH")]
+        home: std::path::PathBuf,
+        /// Existing owner-private Windows state root containing the VM record.
+        #[arg(long, value_name = "ABSOLUTE_DOS_PATH")]
+        state_root: std::path::PathBuf,
+        /// Exact recorded VM name, without an implicit prefix or lookup.
+        #[arg(long, value_name = "NAME")]
+        vm: String,
     },
 }
 

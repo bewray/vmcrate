@@ -3,7 +3,7 @@
 use super::*;
 
 #[path = "file_evidence.rs"]
-mod file_evidence;
+pub(super) mod file_evidence;
 #[path = "prepare_record.rs"]
 mod prepare_record;
 
@@ -710,5 +710,70 @@ fn verify_recorded_run_fixture(
         READ_CONTROL,
     )?;
     recorded_run::assert_fixture_unchanged_under_lock_test(&held_again, &leaf.0, &bytes)?;
+    Ok(())
+}
+
+#[test]
+fn windows_ssh_preview_reads_private_snapshots_without_writes()
+-> Result<(), Box<dyn std::error::Error>> {
+    // The same existing disposable native diagnostics namespace as the other
+    // protected NTFS fixtures. No user profile, keys, config or guest is used.
+    let scratch =
+        std::env::var_os("RUNNER_TEMP").ok_or_else(|| unsupported("runner scratch required"))?;
+    let scratch = Path::new(&scratch);
+    let path = parse_explicit_dos(scratch)?;
+    if path.children.is_empty() {
+        return Err(unsupported("runner scratch cannot be a volume root").into());
+    }
+    let anchor = HeldWalk::open_with_leaf_access(path, READ_CONTROL | FILE_ADD_SUBDIRECTORY)?;
+    let root = anchor
+        .directories
+        .last()
+        .ok_or_else(|| unsupported("missing runner scratch handle"))?;
+    let run = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let leaf = format!("vmcrate-ssh-preview-{}-{run}", std::process::id());
+    let user = process_user()?;
+    let descriptor = owner_only_descriptor(&user)?;
+    let _fixture = create_relative(
+        root,
+        &ChildName::parse(&leaf)?,
+        &descriptor,
+        LogsAccess::Evidence,
+    )?;
+    let fixture_path = scratch.join(leaf);
+    let fixture = PrivateParentForCreate::open(&fixture_path)?;
+    let home = ChildName::parse("home")?;
+    let state = ChildName::parse("state")?;
+    fixture.create_child(&home, LogsAccess::Evidence)?;
+    fixture.create_child(&state, LogsAccess::Evidence)?;
+    let home_path = fixture_path.join("home");
+    let state_path = fixture_path.join("state");
+    let home = PrivateParentForCreate::open(&home_path)?;
+    // Allow this single fixed fixture name without widening production generic names.
+    let dot_ssh = ChildName(OrdinaryChild(".ssh".encode_utf16().collect()));
+    home.create_child(&dot_ssh, LogsAccess::Evidence)?;
+    let ssh_path = home_path.join(".ssh");
+    let ssh_files = private_file::PrivateFileParent::open(&ssh_path)?;
+    let state_files = private_file::PrivateFileParent::open(&state_path)?;
+
+    let config_text = b"Host outside\r\n    ProxyCommand keep-private";
+    let record_text = b"IP=192.0.2.2\r\nSSH_USER=operator\r\nPASSWORD=keep-record-private\r\n";
+    drop(ssh_files.create_and_flush(&ChildName::parse("config")?, 0o600, config_text)?);
+    let record = ChildName(OrdinaryChild("target.conf".encode_utf16().collect()));
+    drop(state_files.create_and_flush(&record, 0o600, record_text)?);
+
+    let preview = preview_ssh_config(&home_path, &state_path, "target")?;
+    assert!(preview.contains("Host target\n    HostName 192.0.2.2\n    User operator"));
+    assert!(preview.contains("StrictHostKeyChecking yes"));
+    assert!(!preview.contains("keep-private"));
+    assert!(!preview.contains("keep-record-private"));
+    assert!(preview_ssh_config(&home_path, &state_path, "missing").is_err());
+    assert!(preview_ssh_config(&state_path, &state_path, "target").is_err());
+    assert_eq!(std::fs::read(ssh_path.join("config"))?, config_text);
+    assert_eq!(std::fs::read(state_path.join("target.conf"))?, record_text);
+    assert_eq!(std::fs::read_dir(&ssh_path)?.count(), 1);
+    assert_eq!(std::fs::read_dir(&state_path)?.count(), 1);
     Ok(())
 }

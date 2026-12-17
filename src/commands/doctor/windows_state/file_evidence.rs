@@ -7,7 +7,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
 };
 
-pub(super) fn regular_single_link_identity(
+pub(in crate::commands::doctor::windows_state) fn regular_single_link_identity(
     file: &File,
     expected_bytes: u64,
 ) -> io::Result<DirectoryIdentity> {

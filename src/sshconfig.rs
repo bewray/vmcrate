@@ -10,15 +10,18 @@ use crate::state::State;
 #[cfg(unix)]
 use anyhow::Context;
 use anyhow::Result;
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows, test))]
 use anyhow::bail;
 #[cfg(unix)]
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[cfg(any(unix, test))]
+#[cfg(any(windows, test))]
+pub(crate) mod windows_preview;
+
+#[cfg(any(unix, windows, test))]
 const BEGIN_PREFIX: &str = "# BEGIN vmcrate-managed";
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows, test))]
 const END_PREFIX: &str = "# END vmcrate-managed";
 
 /// Path to ~/.ssh/config.
@@ -118,7 +121,7 @@ fn entry_text(name: &str, ip: &str, user: &str, key: &Path, known_hosts: &Path) 
     )
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows, test))]
 fn block_text(entries: &[String]) -> String {
     let mut s = String::from(BEGIN_PREFIX);
     s.push_str(" — managed by vmcrate, do not edit by hand\n");
@@ -149,7 +152,7 @@ fn write_block(path: &Path, entries: &[String]) -> Result<bool> {
 }
 
 /// Return the replacement contents, or None if no write is needed.
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows, test))]
 fn edit_managed_block(existing: Option<&str>, entries: &[String]) -> Result<Option<String>> {
     let Some(existing) = existing else {
         return Ok((!entries.is_empty()).then(|| format!("{}\n", block_text(entries))));
