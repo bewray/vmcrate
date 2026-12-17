@@ -8,6 +8,7 @@
 use anyhow::{Context, Result, bail};
 use std::fmt;
 use std::fs;
+#[cfg(unix)]
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -172,36 +173,59 @@ impl SecretProvider for FileSecretProvider {
                 secret_ref.scheme()
             );
         }
-        let path = PathBuf::from(secret_ref.value());
-        if !path.is_absolute() {
-            bail!("file secret reference must use an absolute path");
-        }
-        // Symlinks are refused: a rename must never silently retarget a
-        // policy-pinned secret onto another file.
-        let metadata = fs::symlink_metadata(&path)
-            .with_context(|| format!("cannot inspect secret file {}", path.display()))?;
-        if !metadata.is_file() {
-            bail!("secret file {} is not a regular file", path.display());
-        }
-        check_private_file_mode(&metadata, &path)?;
-        let mut bytes = Vec::new();
-        fs::File::open(&path)
-            .and_then(|mut file| file.read_to_end(&mut bytes))
-            .with_context(|| format!("cannot read secret file {}", path.display()))?;
-        // A single trailing newline from an editor is stripped; any other
-        // interior whitespace stays part of the value.
-        if bytes.last() == Some(&b'\n') {
-            bytes.pop();
-        }
-        if bytes.contains(&0) {
-            bail!("secret file {} contains NUL bytes", path.display());
-        }
-        let resolved = SecretValue::new(bytes)?;
-        if let Some(text) = resolved.as_utf8() {
-            crate::secrets::register(text);
-        }
-        Ok(resolved)
+        resolve_file_secret(secret_ref.value())
     }
+}
+
+#[cfg(unix)]
+fn resolve_file_secret(reference: &str) -> Result<SecretValue> {
+    let path = PathBuf::from(reference);
+    if !path.is_absolute() {
+        bail!("file secret reference must use an absolute path");
+    }
+    // Symlinks are refused: a rename must never silently retarget a
+    // policy-pinned secret onto another file.
+    let metadata = fs::symlink_metadata(&path)
+        .with_context(|| format!("cannot inspect secret file {}", path.display()))?;
+    if !metadata.is_file() {
+        bail!("secret file {} is not a regular file", path.display());
+    }
+    check_private_file_mode(&metadata, &path)?;
+    let mut bytes = Vec::new();
+    fs::File::open(&path)
+        .and_then(|mut file| file.read_to_end(&mut bytes))
+        .with_context(|| format!("cannot read secret file {}", path.display()))?;
+    let resolved = decode_private_file_bytes(bytes)?;
+    if let Some(text) = resolved.as_utf8() {
+        crate::secrets::register(text);
+    }
+    Ok(resolved)
+}
+
+#[cfg(not(unix))]
+fn resolve_file_secret(_reference: &str) -> Result<SecretValue> {
+    // Refuse the scheme before interpreting the path or consulting filesystem
+    // metadata: this target lacks a verified private-file reader.
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "file secret references require verified private file access, unavailable on this host",
+    )
+    .into())
+}
+
+// Byte decoding is not proof of file privacy. The caller must establish
+// the platform's read admission before reading or decoding backing bytes.
+#[cfg(any(unix, test))]
+fn decode_private_file_bytes(mut bytes: Vec<u8>) -> Result<SecretValue> {
+    // A single trailing newline from an editor is stripped; any other
+    // interior whitespace stays part of the value.
+    if bytes.last() == Some(&b'\n') {
+        bytes.pop();
+    }
+    if bytes.contains(&0) {
+        bail!("secret file contains NUL bytes");
+    }
+    SecretValue::new(bytes)
 }
 
 /// Owner-only POSIX mode check for secret files (exactly the
@@ -220,15 +244,6 @@ fn check_private_file_mode(metadata: &fs::Metadata, path: &Path) -> Result<()> {
         );
     }
     Ok(())
-}
-
-#[cfg(not(unix))]
-fn check_private_file_mode(_metadata: &fs::Metadata, path: &Path) -> Result<()> {
-    bail!(
-        "file secret refs require Unix permission bits to prove privacy; \
-         the secret file {} cannot be checked on this host",
-        path.display()
-    )
 }
 
 /// `keychain:<service>:<account>` — queries the current macOS Keychain.
@@ -579,6 +594,7 @@ mod tests {
         out
     }
 
+    #[cfg(unix)]
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "vmcrate-secret-provider-{tag}-{}",
@@ -651,6 +667,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn file_provider_rotates_on_next_resolve() {
         let dir = temp_dir("rotate");
@@ -679,6 +696,58 @@ mod tests {
             .unwrap();
         assert_eq!(value.as_utf8().unwrap(), "secret-v2");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn private_file_bytes_decode_without_filesystem_claims() {
+        let value = decode_private_file_bytes(b" keep \n\n".to_vec()).unwrap();
+        assert_eq!(value.as_utf8(), Some(" keep \n"));
+        assert_eq!(format!("{value:?}"), "SecretValue(***)");
+        let binary = decode_private_file_bytes(vec![0xff, b'\n']).unwrap();
+        assert_eq!(binary.expose(), &[0xff]);
+        assert!(binary.as_utf8().is_none());
+        for invalid in [
+            vec![],
+            vec![b'\n'],
+            vec![b'x', 0],
+            vec![b'x'; 64 * 1024 + 1],
+        ] {
+            assert!(decode_private_file_bytes(invalid).is_err());
+        }
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn file_provider_refuses_before_reading_existing_or_missing_fixture() {
+        use std::io::{Error, ErrorKind, Write};
+
+        let root = crate::secrets::fresh_refusal_test_root("file-provider");
+        let existing = root.join("existing");
+        fs::File::create_new(&existing)
+            .unwrap()
+            .write_all(b"synthetic-file-marker")
+            .unwrap();
+        let missing = root.join("missing");
+        let registry = SecretProviders::default();
+        for path in [&existing, &missing, Path::new("not-absolute")] {
+            let reference = SecretRef::parse(&format!("file:{}", path.display())).unwrap();
+            let error = registry.resolve(&reference).unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<Error>().map(Error::kind),
+                Some(ErrorKind::Unsupported)
+            );
+            assert!(!error.to_string().contains(&path.display().to_string()));
+        }
+        assert_eq!(fs::read(existing).unwrap(), b"synthetic-file-marker");
+        assert!(!missing.try_exists().unwrap());
+        assert_eq!(
+            fs::read_dir(root)
+                .unwrap()
+                .collect::<std::io::Result<Vec<_>>>()
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]

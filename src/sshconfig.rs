@@ -7,11 +7,18 @@
 //! and keep going.
 
 use crate::state::State;
-use anyhow::{Context, Result, bail};
+#[cfg(unix)]
+use anyhow::Context;
+use anyhow::Result;
+#[cfg(any(unix, test))]
+use anyhow::bail;
+#[cfg(unix)]
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[cfg(any(unix, test))]
 const BEGIN_PREFIX: &str = "# BEGIN vmcrate-managed";
+#[cfg(any(unix, test))]
 const END_PREFIX: &str = "# END vmcrate-managed";
 
 /// Path to ~/.ssh/config.
@@ -20,6 +27,7 @@ pub fn config_path() -> PathBuf {
 }
 
 /// Path to <home>/.ssh/config (an explicit home — tests never mutate the environment).
+#[cfg(any(unix, test))]
 fn config_path_in(home: &Path) -> PathBuf {
     home.join(".ssh/config")
 }
@@ -27,11 +35,33 @@ fn config_path_in(home: &Path) -> PathBuf {
 /// Rebuild the managed block from all VMs in the state dir. Returns true when
 /// ~/.ssh/config was created or changed.
 pub fn rebuild(state: &State) -> Result<bool> {
+    #[cfg(unix)]
     let home = std::env::var("HOME").unwrap_or_default();
-    rebuild_in(Path::new(&home), state)
+    #[cfg(unix)]
+    let home = Path::new(&home);
+    // The unsupported branch does not consult HOME or inspect the path.
+    #[cfg(not(unix))]
+    let home = Path::new("");
+    rebuild_in(home, state)
+}
+
+#[cfg(not(unix))]
+fn private_config_unsupported() -> anyhow::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "private SSH config updates are not supported on this host",
+    )
+    .into()
+}
+
+/// Variant with an explicit HOME directory. Do not inspect paths on unsupported hosts.
+#[cfg(not(unix))]
+pub fn rebuild_in(_home: &Path, _state: &State) -> Result<bool> {
+    Err(private_config_unsupported())
 }
 
 /// Variant with an explicit HOME directory.
+#[cfg(unix)]
 pub fn rebuild_in(home: &Path, state: &State) -> Result<bool> {
     let mut names: Vec<String> = fs::read_dir(&state.dir)?
         .filter_map(|e| e.ok())
@@ -50,24 +80,36 @@ pub fn rebuild_in(home: &Path, state: &State) -> Result<bool> {
         let f = state.conf_file(&name);
         let conf =
             fs::read_to_string(&f).with_context(|| format!("cannot read {}", f.display()))?;
-        let kv = crate::state::parse_conf(&conf);
-        let ip = kv.get("IP").map(String::as_str).unwrap_or("");
-        if ip.is_empty() {
-            continue;
+        if let Some(entry) =
+            entry_for_record(&name, &conf, &state.ssh_key(), &state.ssh_known_hosts())?
+        {
+            entries.push(entry);
         }
-        let user = kv.get("SSH_USER").map(String::as_str).unwrap_or("admin");
-        crate::security::check_ssh_user(user)?;
-        entries.push(entry_text(
-            &name,
-            ip,
-            user,
-            &state.ssh_key(),
-            &state.ssh_known_hosts(),
-        ));
     }
     write_block(&config_path_in(home), &entries)
 }
 
+/// Select and render an entry without reading a host path.
+#[cfg(any(unix, test))]
+fn entry_for_record(
+    name: &str,
+    record: &str,
+    key: &Path,
+    known_hosts: &Path,
+) -> Result<Option<String>> {
+    let fields = crate::state::parse_conf(record);
+    let Some(ip) = fields.get("IP").filter(|ip| !ip.is_empty()) else {
+        return Ok(None);
+    };
+    let user = fields
+        .get("SSH_USER")
+        .map(String::as_str)
+        .unwrap_or("admin");
+    crate::security::check_ssh_user(user)?;
+    Ok(Some(entry_text(name, ip, user, key, known_hosts)))
+}
+
+#[cfg(any(unix, test))]
 fn entry_text(name: &str, ip: &str, user: &str, key: &Path, known_hosts: &Path) -> String {
     format!(
         "Host {name}\n    HostName {ip}\n    User {user}\n    IdentityFile {}\n    HostKeyAlias {name}\n    StrictHostKeyChecking accept-new\n    UserKnownHostsFile {}",
@@ -76,6 +118,7 @@ fn entry_text(name: &str, ip: &str, user: &str, key: &Path, known_hosts: &Path) 
     )
 }
 
+#[cfg(any(unix, test))]
 fn block_text(entries: &[String]) -> String {
     let mut s = String::from(BEGIN_PREFIX);
     s.push_str(" — managed by vmcrate, do not edit by hand\n");
@@ -87,84 +130,100 @@ fn block_text(entries: &[String]) -> String {
     s
 }
 
-/// Insert/replace/remove the block; true means the file changed.
+/// Insert/replace/remove the block. A replacement still uses the private atomic writer.
+#[cfg(unix)]
 fn write_block(path: &Path, entries: &[String]) -> Result<bool> {
-    if !path.is_file() {
-        if entries.is_empty() {
-            return Ok(false);
-        }
-        return store(path, &format!("{}\n", block_text(entries)));
-    }
-    let existing =
-        fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let existing = if path.is_file() {
+        Some(fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?)
+    } else {
+        None
+    };
 
-    let lines: Vec<&str> = existing.lines().collect();
-    let begin = lines.iter().position(|l| l.starts_with(BEGIN_PREFIX));
-    let end = lines.iter().position(|l| l.starts_with(END_PREFIX));
-    match (begin, end) {
-        (Some(b), Some(e)) if b < e => {
-            if entries.is_empty() {
-                // no VMs left — drop the whole managed block
-                let kept: Vec<String> = lines[..b]
-                    .iter()
-                    .chain(lines[e + 1..].iter())
-                    .map(|l| l.to_string())
-                    .collect();
-                return store(path, &join_lines(&kept));
-            }
-            let mut out: Vec<String> = lines[..b].iter().map(|l| l.to_string()).collect();
-            for l in block_text(entries).lines() {
-                out.push(l.to_string());
-            }
-            out.extend(lines[e + 1..].iter().map(|l| l.to_string()));
-            store(path, &join_lines(&out))
+    let replacement = edit_managed_block(existing.as_deref(), entries)
+        .map_err(|error| anyhow::anyhow!("{} {error}", path.display()))?;
+    let Some(replacement) = replacement else {
+        return Ok(false);
+    };
+    crate::fsx::write_atomic(path, &replacement, 0o600)?;
+    Ok(true)
+}
+
+/// Return the replacement contents, or None if no write is needed.
+#[cfg(any(unix, test))]
+fn edit_managed_block(existing: Option<&str>, entries: &[String]) -> Result<Option<String>> {
+    let Some(existing) = existing else {
+        return Ok((!entries.is_empty()).then(|| format!("{}\n", block_text(entries))));
+    };
+
+    let mut begin = None;
+    let mut end = None;
+    let mut offset = 0;
+    for line in existing.split_inclusive('\n') {
+        let next = offset + line.len();
+        if begin.is_none() && line.starts_with(BEGIN_PREFIX) {
+            let separator = if line.ends_with("\r\n") { "\r\n" } else { "\n" };
+            begin = Some((offset, separator));
         }
-        (Some(_), None) | (None, Some(_)) | (Some(_), Some(_)) => bail!(
-            "{} has an unbalanced managed block — fix the BEGIN/END markers manually",
-            path.display()
-        ),
+        if end.is_none() && line.starts_with(END_PREFIX) {
+            end = Some((offset, next, line.ends_with('\n')));
+        }
+        offset = next;
+    }
+
+    match (begin, end) {
+        (Some((begin, separator)), Some((end_start, end, terminated))) if begin < end_start => {
+            // Byte ranges keep user lines outside the block literally unchanged, including
+            // CRLF and a missing final newline.
+            let mut replacement = existing[..begin].to_owned();
+            if !entries.is_empty() {
+                let managed = block_text(entries);
+                if separator == "\r\n" {
+                    replacement.push_str(&managed.replace('\n', separator));
+                } else {
+                    replacement.push_str(&managed);
+                }
+                if terminated {
+                    replacement.push_str(separator);
+                }
+            }
+            replacement.push_str(&existing[end..]);
+            Ok(Some(replacement))
+        }
+        (Some(_), None) | (None, Some(_)) | (Some(_), Some(_)) => {
+            bail!("has an unbalanced managed block — fix the BEGIN/END markers manually")
+        }
         (None, None) => {
             if entries.is_empty() {
-                return Ok(false);
+                return Ok(None);
             }
-            let mut out = existing;
-            if !out.is_empty() && !out.ends_with('\n') {
-                out.push('\n');
+            let mut replacement = existing.to_owned();
+            if !replacement.is_empty() && !replacement.ends_with('\n') {
+                replacement.push('\n');
             }
-            out.push('\n');
-            out.push_str(&block_text(entries));
-            out.push('\n');
-            store(path, &out)
+            replacement.push('\n');
+            replacement.push_str(&block_text(entries));
+            replacement.push('\n');
+            Ok(Some(replacement))
         }
     }
-}
-
-fn join_lines(lines: &[String]) -> String {
-    let mut out = lines.join("\n");
-    if !out.is_empty() {
-        out.push('\n');
-    }
-    out
-}
-
-/// Thin wrapper over the shared atomic writer: the ssh config is private
-/// (0o600), parent directories are created by fsx.
-fn store(path: &Path, content: &str) -> Result<bool> {
-    crate::fsx::write_atomic(path, content, 0o600)?;
-    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::state::State;
+    #[cfg(unix)]
     use std::collections::BTreeMap;
+    #[cfg(not(unix))]
+    use std::fs;
     use std::path::Path;
 
+    #[cfg(unix)]
     fn tmpdir(tag: &str) -> crate::testutil::TempDir {
         crate::testutil::TempDir::new(Path::new(&std::env::temp_dir()), tag)
     }
 
+    #[cfg(unix)]
     fn conf_with_ip(dir: &Path, name: &str, ip: &str) {
         let mut kv = BTreeMap::new();
         kv.insert("SSH_USER".to_string(), "admin".to_string());
@@ -176,6 +235,119 @@ mod tests {
 
     #[test]
     fn block_lifecycle() {
+        let key = Path::new("vm-key");
+        let known_hosts = Path::new("vm-known-hosts");
+        assert!(
+            entry_for_record("off", "SSH_USER=invalid user\n", key, known_hosts)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            entry_for_record("off", "IP=\n", key, known_hosts)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            entry_for_record(
+                "bad",
+                "IP=192.0.2.2\nSSH_USER=invalid user",
+                key,
+                known_hosts
+            )
+            .is_err()
+        );
+        let first = entry_for_record("vm", "IP=192.0.2.2\n", key, known_hosts)
+            .unwrap()
+            .unwrap();
+        assert!(first.contains("HostName 192.0.2.2\n    User admin"));
+        let second = entry_for_record("vm", "IP=192.0.2.3\nSSH_USER=guest", key, known_hosts)
+            .unwrap()
+            .unwrap();
+        assert!(second.contains("HostName 192.0.2.3\n    User guest"));
+
+        assert_eq!(edit_managed_block(None, &[]).unwrap(), None);
+        let bare = edit_managed_block(None, std::slice::from_ref(&first))
+            .unwrap()
+            .unwrap();
+        assert!(bare.starts_with(BEGIN_PREFIX));
+        assert!(bare.ends_with(&format!("{END_PREFIX}\n")));
+
+        let user_prefix = "Host work\r\n    User operator  \r\n\r\n";
+        let user_suffix = "\r\n# мой комментарий\r\nHost tail";
+        let manual = format!(
+            "{user_prefix}# BEGIN vmcrate-managed\r\nold\r\n# END vmcrate-managed\r\n{user_suffix}"
+        );
+        let updated = edit_managed_block(Some(&manual), &[second])
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.matches(BEGIN_PREFIX).count(), 1);
+        assert!(updated.starts_with(user_prefix));
+        assert!(updated.ends_with(user_suffix));
+        assert!(updated.contains("HostName 192.0.2.3\r\n    User guest"));
+        assert_eq!(
+            edit_managed_block(Some(&updated), &[]).unwrap().unwrap(),
+            format!("{user_prefix}{user_suffix}")
+        );
+        assert_eq!(edit_managed_block(Some("Host manual"), &[]).unwrap(), None);
+        for invalid in [
+            BEGIN_PREFIX,
+            END_PREFIX,
+            "# END vmcrate-managed\n# BEGIN vmcrate-managed",
+        ] {
+            assert!(
+                edit_managed_block(Some(invalid), &[])
+                    .unwrap_err()
+                    .to_string()
+                    .contains("unbalanced")
+            );
+        }
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn rebuilding_private_config_refuses_before_touching_home_or_state() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("bewray-ssh-config-{}-{nonce}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(root.join(".ssh")).unwrap();
+        let conf = config_path_in(&root);
+        let invalid_state = root.join("state-as-file");
+        let manual = b"Host manual\r\n  User operator";
+        fs::write(&conf, manual).unwrap();
+        fs::write(&invalid_state, b"state sentinel").unwrap();
+        let state = State::new(&invalid_state);
+        for result in [
+            rebuild(&state),
+            rebuild_in(&root, &state),
+            rebuild_in(&root.join("absent"), &state),
+        ] {
+            assert_eq!(
+                result
+                    .unwrap_err()
+                    .downcast_ref::<std::io::Error>()
+                    .unwrap()
+                    .kind(),
+                std::io::ErrorKind::Unsupported
+            );
+        }
+        assert_eq!(fs::read(&conf).unwrap(), manual);
+        assert_eq!(fs::read(&invalid_state).unwrap(), b"state sentinel");
+        assert!(!root.join("absent").exists());
+        assert_eq!(fs::read_dir(root.join(".ssh")).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        fs::remove_file(conf).unwrap();
+        fs::remove_file(invalid_state).unwrap();
+        fs::remove_dir(root.join(".ssh")).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rebuild_updates_a_private_file() {
         let fake_home = tmpdir("home");
         let conf_path = config_path_in(&fake_home);
 
@@ -186,6 +358,11 @@ mod tests {
         conf_with_ip(&state.dir, "sandbox-off", ""); // no IP — must not appear
 
         assert!(rebuild_in(&fake_home, &state).unwrap());
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&conf_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         let s = fs::read_to_string(&conf_path).unwrap();
         assert!(
             s.contains("Host sandbox-a\n    HostName 192.168.64.2"),

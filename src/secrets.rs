@@ -121,8 +121,6 @@ mod windows {
 // `fsx`), so the alias is test-build-only on each side.
 #[cfg(all(unix, test))]
 use unix as host;
-#[cfg(all(not(unix), test))]
-use windows as host;
 
 /// Remember a secret value for redaction. Empty values are ignored.
 pub fn register(value: &str) {
@@ -163,9 +161,38 @@ pub fn valid_key(key: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '@'))
 }
 
+fn require_private_secret_store() -> std::io::Result<()> {
+    if cfg!(unix) {
+        Ok(())
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "host secret storage requires verified private files and locks, unavailable on this host",
+        ))
+    }
+}
+
+#[cfg(all(test, not(unix)))]
+pub(crate) fn fresh_refusal_test_root(label: &str) -> std::path::PathBuf {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let scratch =
+        std::env::var_os("RUNNER_TEMP").map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+    let path = scratch.join(format!(
+        "vmcrate-secret-refusal-{label}-{}-{now}",
+        std::process::id()
+    ));
+    // Exclusive synthetic fixtures only. Do not adopt or clean a collision.
+    fs::create_dir(&path).unwrap();
+    path
+}
+
 /// Store a secret on the host (0o600, atomic write) and remember the value
 /// for log redaction. Returns the size in bytes.
 pub fn store_bytes(state: &State, vm: &str, key: &str, value: &[u8]) -> Result<u64> {
+    require_private_secret_store()?;
     if !valid_key(key) {
         bail!("secret name '{key}': use letters, digits, '_', '-', '.', '@' (no path separators)");
     }
@@ -187,6 +214,7 @@ pub fn list(state: &State, vm: &str) -> Vec<(String, u64)> {
 
 /// Secret names and sizes, failing visibly if the store cannot be inspected.
 pub fn list_checked(state: &State, vm: &str) -> Result<Vec<(String, u64)>> {
+    require_private_secret_store()?;
     let _lock = crate::store_lock::StoreLock::secrets(state, vm)?;
     let entries = match fs::read_dir(state.secrets_dir(vm)) {
         Ok(entries) => entries,
@@ -208,6 +236,7 @@ pub fn list_checked(state: &State, vm: &str) -> Result<Vec<(String, u64)>> {
 
 /// Remove the host-side secret; false when it did not exist.
 pub fn remove(state: &State, vm: &str, key: &str) -> Result<bool> {
+    require_private_secret_store()?;
     if !valid_key(key) {
         bail!("secret name '{key}': invalid");
     }
@@ -241,6 +270,7 @@ fn run_ssh(state: &State, vm: &str, ip: &str, user: &str, remote: &str) -> Resul
 /// Deliver secrets into the guest: mkdir + chmod 700, scp each file, chmod 600.
 /// Returns the pushed names. `only` limits the run to one secret.
 pub fn push(cfg: &Config, state: &State, vm: &str, only: Option<&str>) -> Result<Vec<String>> {
+    require_private_secret_store()?;
     let ip = crate::api::vm_ip(cfg, vm).unwrap_or_default();
     if ip.is_empty() {
         bail!("VM '{vm}' is not running or has no IP");
@@ -334,6 +364,7 @@ pub fn wipe(cfg: &Config, state: &State, vm: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::path::Path;
 
     #[test]
@@ -352,6 +383,7 @@ mod tests {
         assert_eq!(redact("nothing to see"), "nothing to see");
     }
 
+    #[cfg(unix)]
     fn test_state(tag: &str) -> crate::testutil::TempDir {
         // never std::env::temp_dir(): macOS canonicalizes it into a system zone
         let base = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
@@ -373,6 +405,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn store_list_remove_roundtrip_with_0600() {
         let dir = test_state("roundtrip");
         let state = State::new(dir.path());
@@ -391,6 +424,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn store_rejects_bad_names_and_empty_values() {
         let dir = test_state("reject");
         let state = State::new(dir.path());
@@ -399,7 +433,56 @@ mod tests {
         assert!(!state.secret_file("vm", "OK").exists());
     }
 
+    #[cfg(not(unix))]
     #[test]
+    fn private_secret_store_refuses_missing_and_existing_roots_without_mutation() {
+        use std::io::{Error, ErrorKind, Write};
+
+        let root = fresh_refusal_test_root("store");
+        let missing = root.join("missing");
+        let existing = root.join("existing");
+        let state = State::new(&existing);
+        let path = state.secret_file("vm", "NPM_TOKEN");
+        fs::create_dir_all(state.secrets_dir("vm")).unwrap();
+        fs::File::create_new(&path)
+            .unwrap()
+            .write_all(b"synthetic-store-marker")
+            .unwrap();
+
+        for candidate in [State::new(&missing), state] {
+            for error in [
+                store_bytes(&candidate, "vm", "NPM_TOKEN", b"distinct-refused-marker").unwrap_err(),
+                list_checked(&candidate, "vm").unwrap_err(),
+                remove(&candidate, "vm", "NPM_TOKEN").unwrap_err(),
+            ] {
+                assert_eq!(
+                    error.downcast_ref::<Error>().map(Error::kind),
+                    Some(ErrorKind::Unsupported)
+                );
+                assert!(!error.to_string().contains("NPM_TOKEN"));
+            }
+        }
+        assert_eq!(redact("distinct-refused-marker"), "distinct-refused-marker");
+        assert_eq!(fs::read(path).unwrap(), b"synthetic-store-marker");
+        assert!(!missing.try_exists().unwrap());
+        for directory in [
+            existing.clone(),
+            existing.join("secrets"),
+            existing.join("secrets/vm"),
+        ] {
+            assert_eq!(
+                fs::read_dir(directory)
+                    .unwrap()
+                    .collect::<std::io::Result<Vec<_>>>()
+                    .unwrap()
+                    .len(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn binary_secrets_store_without_utf8() {
         let dir = test_state("binary");
         let state = State::new(dir.path());
